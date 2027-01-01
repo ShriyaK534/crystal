@@ -5,7 +5,7 @@
 import { Suspense, useCallback, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { ContactShadows, Environment, MeshTransmissionMaterial, useGLTF } from '@react-three/drei'
+import { ContactShadows, Environment, MeshTransmissionMaterial, Preload, useGLTF } from '@react-three/drei'
 import MicroStage from './MicroStage.jsx'
 import { STAGE_X } from './controller.js'
 import { makeBrandTexture, makeMarbleTexture, makePanelTexture } from './textures.js'
@@ -13,7 +13,8 @@ import { makeBrandTexture, makeMarbleTexture, makePanelTexture } from './texture
 const PURIFIER_POS = [1.83, 0, -0.38]
 const PURIFIER_ROT = -0.26
 const PURIFIER_SCALE = 0.92
-const BASIN = [1.9, 1.12, -0.32]
+// Pour lands in the intake basin on top of the purifier (filter top), world coords.
+const BASIN = [1.70, 1.955, -0.17]
 
 /* ------------------------------------------------------------------ */
 /* Shaders for water streams                                           */
@@ -45,12 +46,12 @@ const STREAM_FRAG = /* glsl */ `
   void main() {
     float x = vUv.x;
     float v = 1.0 - vUv.y;
-    float fres = pow(1.0 - clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0), 1.9);
+    float fres = pow(1.0 - clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0), 2.2);
     float s1 = streak(v, x, 1.05, 2.2, uTime * 0.6);
     float s2 = smoothstep(0.68, 0.98, fract(v * 4.2 + uTime * 1.75 + 0.22 * sin(x * 18.85 - uTime * 0.8)));
-    float edge = smoothstep(0.02, 0.22, min(x, 1.0 - x));
-    float a = uOpacity * clamp(0.13 + 0.38 * s1 + 0.28 * s2 + 0.5 * fres, 0.0, 0.92) * (0.7 + 0.3 * edge);
-    vec3 col = mix(uColorB, uColorA, clamp(0.34 + 0.46 * s2 + 0.55 * fres, 0.0, 1.0));
+    float edge = smoothstep(0.0, 0.28, min(x, 1.0 - x));
+    float a = uOpacity * clamp(0.15 + 0.36 * s1 + 0.24 * s2 + 0.4 * fres, 0.0, 0.9) * (0.72 + 0.28 * edge);
+    vec3 col = mix(uColorB, uColorA, clamp(0.3 + 0.4 * s2 + 0.42 * fres, 0.0, 1.0));
     gl_FragColor = vec4(col, a);
   }
 `
@@ -60,8 +61,8 @@ function makeStreamMaterial(glow = false) {
     uniforms: {
       uTime: { value: 0 },
       uOpacity: { value: 0 },
-      uColorA: { value: new THREE.Color(glow ? '#8fe4f0' : '#f6feff') },
-      uColorB: { value: new THREE.Color(glow ? '#6fd7e8' : '#9be8f3') },
+      uColorA: { value: new THREE.Color(glow ? '#8fe4f0' : '#eefcff') },
+      uColorB: { value: new THREE.Color(glow ? '#6fd7e8' : '#a3e9f3') },
     },
     vertexShader: STREAM_VERT,
     fragmentShader: STREAM_FRAG,
@@ -190,7 +191,7 @@ function GlassAssembly({ ctl, kind, glassGeo, waterGeo, quality }) {
     // When the glass tilts to pour, the water reads as a level surface: the top surface
     // stays near-horizontal and the body thins out so it does not look like a solid block.
     const tiltAmt = Math.min(1, Math.abs(p.tilt ?? 0) / 1.0)
-    if (bodyMatRef.current) bodyMatRef.current.opacity = 0.42 * (1 - 0.78 * tiltAmt)
+    if (bodyMatRef.current) bodyMatRef.current.opacity = 0.32 * (1 - 0.78 * tiltAmt)
     if (surfMatRef.current) surfMatRef.current.opacity = 0.5 * (1 - 0.25 * tiltAmt)
 
     if (bodyRef.current) {
@@ -257,8 +258,8 @@ function GlassAssembly({ ctl, kind, glassGeo, waterGeo, quality }) {
       <group ref={tiltRef} position={[0, 0.5, 0]}>
         <group position={[0, -0.5, 0]}>
           <mesh geometry={glassGeo}>
-            {quality === 'low' ? (
-              // Lowest tier: real glass geometry with a light transparent material, no extra render pass.
+            {quality !== 'high' ? (
+              // Medium and low tiers: real glass geometry with a light transparent material, no extra render pass.
               <meshPhysicalMaterial
                 color="#eef9fb"
                 roughness={0.03}
@@ -267,7 +268,7 @@ function GlassAssembly({ ctl, kind, glassGeo, waterGeo, quality }) {
                 clearcoatRoughness={0.03}
                 envMapIntensity={1.6}
                 transparent
-                opacity={0.26}
+                opacity={0.3}
                 depthWrite={false}
                 side={THREE.DoubleSide}
               />
@@ -275,8 +276,8 @@ function GlassAssembly({ ctl, kind, glassGeo, waterGeo, quality }) {
               <MeshTransmissionMaterial
                 backside={false}
                 thickness={0.34}
-                samples={quality === 'high' ? 2 : 1}
-                resolution={quality === 'high' ? 192 : 128}
+                samples={1}
+                resolution={128}
                 transmission={1}
                 roughness={0.022}
                 ior={1.5}
@@ -300,8 +301,8 @@ function GlassAssembly({ ctl, kind, glassGeo, waterGeo, quality }) {
             <meshPhysicalMaterial
               ref={bodyMatRef}
               transparent
-              opacity={0.42}
-              color="#62bdd0"
+              opacity={0.32}
+              color="#8fd6e2"
               roughness={0.035}
               metalness={0}
               clearcoat={1}
@@ -362,7 +363,7 @@ function Jet({ ctl, mode }) {
   const mat = useMemo(() => makeStreamMaterial(false), [])
   const glowMat = useMemo(() => makeStreamMaterial(true), [])
   const top = isTap ? [0, 1.378, 0.14] : [STAGE_X, 1.178, 0.714]
-  const radius = isTap ? 0.0118 : 0.0145
+  const radius = isTap ? 0.0118 : 0.0165
 
   useFrame((state) => {
     const t = state.clock.elapsedTime
@@ -370,7 +371,8 @@ function Jet({ ctl, mode }) {
     mat.uniforms.uTime.value = t
     glowMat.uniforms.uTime.value = t
     mat.uniforms.uOpacity.value = strength
-    glowMat.uniforms.uOpacity.value = strength
+    // Thin, soft halo only: a wide additive glow read as neon.
+    glowMat.uniforms.uOpacity.value = strength * 0.3
     const p = isTap ? ctl.kGlass : ctl.sGlass
     const fill = isTap ? ctl.kFill : ctl.sFill
     const surfaceY = (p.y ?? 0) + 0.108 + 0.877 * fill
@@ -384,7 +386,7 @@ function Jet({ ctl, mode }) {
     }
     if (g) {
       g.visible = strength > 0.012
-      g.scale.set(radius * 2.2, len * strength, radius * 2.2)
+      g.scale.set(radius * 1.6, len * strength, radius * 1.6)
       g.rotation.z = Math.sin(t * 2.7) * 0.004
     }
   })
@@ -477,6 +479,7 @@ function SplashDrops({ ctl, mode }) {
     let strength
     let gravity
     let spread
+    let upK = 1
     if (mode === 'tap') {
       const p = ctl.kGlass
       cx = p.x
@@ -490,8 +493,9 @@ function SplashDrops({ ctl, mode }) {
       cy = BASIN[1]
       cz = BASIN[2]
       strength = ctl.pour
-      gravity = 0.16
-      spread = 1.25
+      gravity = 0.07
+      spread = 0.3
+      upK = 0.5
     } else {
       const p = ctl.sGlass
       cx = p.x
@@ -505,7 +509,7 @@ function SplashDrops({ ctl, mode }) {
       const d = seeds[i]
       const life = (t * d.sp + d.ph) % 1
       const out = d.r * spread * (0.25 + life * 1.4)
-      const yy = d.up * Math.sin(Math.min(1, life * 1.35) * Math.PI) - gravity * life * life
+      const yy = d.up * upK * Math.sin(Math.min(1, life * 1.35) * Math.PI) - gravity * life * life
       dummy.position.set(cx + Math.cos(d.ang) * out, cy + Math.max(-0.004, yy), cz + Math.sin(d.ang) * out)
       dummy.scale.setScalar(strength > 0.05 ? d.size * strength * (1 - life * 0.55) : 0)
       dummy.updateMatrix()
@@ -522,33 +526,65 @@ function SplashDrops({ ctl, mode }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Pour stream: a real 3D tube rebuilt along the lip -> basin curve    */
+/* Pour stream: one fixed tube mesh whose vertices follow the          */
+/* lip -> basin curve each frame (no per-frame geometry allocation).   */
 /* ------------------------------------------------------------------ */
+const POUR_SEG = 22
+const POUR_RAD = 8
+
 function PourStream({ ctl }) {
   const meshRef = useRef()
   const mat = useMemo(() => makeStreamMaterial(false), [])
-  const glowMat = useMemo(() => makeStreamMaterial(true), [])
-  const glowRef = useRef()
-  const last = useRef({ main: null, glow: null })
   const pts = useMemo(() => [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], [])
   const curve = useMemo(() => new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5), [pts])
+  const geo = useMemo(() => {
+    const g = new THREE.BufferGeometry()
+    const n = (POUR_SEG + 1) * (POUR_RAD + 1)
+    const uv = new Float32Array(n * 2)
+    for (let i = 0; i <= POUR_SEG; i++) {
+      for (let j = 0; j <= POUR_RAD; j++) {
+        const k = i * (POUR_RAD + 1) + j
+        uv[k * 2] = j / POUR_RAD
+        uv[k * 2 + 1] = 1 - i / POUR_SEG
+      }
+    }
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3))
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(n * 3), 3))
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    const index = []
+    for (let i = 0; i < POUR_SEG; i++) {
+      for (let j = 0; j < POUR_RAD; j++) {
+        const a = i * (POUR_RAD + 1) + j
+        const b = a + POUR_RAD + 1
+        index.push(a, b, a + 1, b, b + 1, a + 1)
+      }
+    }
+    g.setIndex(index)
+    return g
+  }, [])
+  const tmp = useMemo(
+    () => ({
+      p: new THREE.Vector3(),
+      t: new THREE.Vector3(),
+      n: new THREE.Vector3(),
+      b: new THREE.Vector3(),
+      ref: new THREE.Vector3(0, 0, 1),
+    }),
+    []
+  )
 
   useFrame((state) => {
     const t = state.clock.elapsedTime
     mat.uniforms.uTime.value = t
-    glowMat.uniforms.uTime.value = t
     const s = ctl.pour
     mat.uniforms.uOpacity.value = s
-    glowMat.uniforms.uOpacity.value = s
-    const main = meshRef.current
-    const glow = glowRef.current
-    if (!main || !glow) return
-    const show = s > 0.012
-    main.visible = show
-    glow.visible = show
+    const mesh = meshRef.current
+    if (!mesh) return
+    const show = s > 0.012 && ctl.cam.x < 20
+    mesh.visible = show
     if (!show) return
 
-    // Lip position from the tilted glass (local lip offset from the glass centre).
+    // Lip rim of the tilted glass (same pivot as GlassAssembly: y = 0.5).
     const g = ctl.kGlass
     const ct = Math.cos(g.tilt)
     const st = Math.sin(g.tilt)
@@ -559,31 +595,40 @@ function PourStream({ ctl }) {
     const lipZ = g.z + 0.02
 
     pts[0].set(lipX, lipY, lipZ)
-    pts[1].set(lipX + 0.075, lipY + 0.01, lipZ - 0.025)
-    pts[2].set(BASIN[0] + 0.012, BASIN[1] + 0.16, BASIN[2] + 0.035)
+    pts[1].set(lipX + 0.1, lipY + 0.03, lipZ - 0.14)
+    pts[2].set(BASIN[0] - 0.02, BASIN[1] + 0.3, BASIN[2] + 0.16)
     pts[3].set(BASIN[0], BASIN[1], BASIN[2])
-    curve.updateArcLengths()
 
-    const r = 0.0225 * (0.82 + 0.22 * s)
-    const geo = new THREE.TubeGeometry(curve, 16, r, 8, false)
-    const geoGlow = new THREE.TubeGeometry(curve, 16, r * 2.1, 8, false)
-    if (last.current.main) last.current.main.dispose()
-    if (last.current.glow) last.current.glow.dispose()
-    main.geometry = geo
-    glow.geometry = geoGlow
-    last.current = { main: geo, glow: geoGlow }
+    const pos = geo.attributes.position
+    const nor = geo.attributes.normal
+    const grow = 0.55 + 0.45 * s
+    for (let i = 0; i <= POUR_SEG; i++) {
+      const u = i / POUR_SEG
+      curve.getPoint(u, tmp.p)
+      curve.getTangent(u, tmp.t)
+      tmp.n.crossVectors(tmp.t, tmp.ref)
+      if (tmp.n.lengthSq() < 1e-6) tmp.n.set(1, 0, 0)
+      tmp.n.normalize()
+      tmp.b.crossVectors(tmp.t, tmp.n).normalize()
+      // Stream thins as it falls, then spreads a little at impact.
+      const r = 0.027 * (0.92 - 0.22 * u + 0.25 * u * u) * grow
+      for (let j = 0; j <= POUR_RAD; j++) {
+        const phi = (j / POUR_RAD) * Math.PI * 2
+        const cx = Math.cos(phi)
+        const sy = Math.sin(phi)
+        const ox = tmp.n.x * cx + tmp.b.x * sy
+        const oy = tmp.n.y * cx + tmp.b.y * sy
+        const oz = tmp.n.z * cx + tmp.b.z * sy
+        const k = i * (POUR_RAD + 1) + j
+        pos.setXYZ(k, tmp.p.x + ox * r, tmp.p.y + oy * r, tmp.p.z + oz * r)
+        nor.setXYZ(k, ox, oy, oz)
+      }
+    }
+    pos.needsUpdate = true
+    nor.needsUpdate = true
   })
 
-  return (
-    <>
-      <mesh ref={meshRef} visible={false} frustumCulled={false} material={mat} renderOrder={6}>
-        <bufferGeometry />
-      </mesh>
-      <mesh ref={glowRef} visible={false} frustumCulled={false} material={glowMat} renderOrder={5}>
-        <bufferGeometry />
-      </mesh>
-    </>
-  )
+  return <mesh ref={meshRef} geometry={geo} material={mat} visible={false} frustumCulled={false} renderOrder={6} />
 }
 
 /* ------------------------------------------------------------------ */
@@ -757,7 +802,7 @@ function KitchenStage({ ctl, quality }) {
         intensity={1.6}
         color="#ffe9cc"
         castShadow
-        shadow-mapSize={[quality === 'high' ? 1024 : 512, quality === 'high' ? 1024 : 512]}
+        shadow-mapSize={[quality === 'low' ? 256 : 512, quality === 'low' ? 256 : 512]}
         shadow-camera-left={-4.5}
         shadow-camera-right={4.5}
         shadow-camera-top={4.5}
@@ -884,7 +929,7 @@ function StudioStage({ ctl, quality }) {
         intensity={1.75}
         color="#ffffff"
         castShadow
-        shadow-mapSize={[quality === 'high' ? 1024 : 512, quality === 'high' ? 1024 : 512]}
+        shadow-mapSize={[quality === 'low' ? 256 : 512, quality === 'low' ? 256 : 512]}
         shadow-camera-left={-4}
         shadow-camera-right={4}
         shadow-camera-top={4.5}
@@ -936,16 +981,16 @@ function PerfGuard({ onSlow }) {
   const s = useRef({ frames: 0, sum: 0, checks: 0 })
   useFrame((_, dt) => {
     const st = s.current
-    if (st.checks >= 3) return
+    if (st.checks >= 6) return
     st.frames++
-    if (st.frames < 40) return // let shaders compile and textures settle
+    if (st.frames < 24) return // let shaders compile and textures settle
     st.sum += Math.min(dt, 0.25)
-    if (st.frames < 130) return // sample 90 frames
-    const avg = st.sum / 90
-    st.frames = 40
+    if (st.frames < 72) return // sample 48 frames
+    const avg = st.sum / 48
+    st.frames = 24
     st.sum = 0
     st.checks++
-    if (avg > 1 / 38) onSlow()
+    if (avg > 1 / 40) onSlow()
   })
   return null
 }
@@ -957,7 +1002,7 @@ export default function Hero3D({ ctl, quality = 'high', active = true, onContext
   const fogRef = useRef()
   const [tier, setTier] = useState(quality)
   const handleSlow = useCallback(() => setTier((t) => (t === 'high' ? 'medium' : t === 'medium' ? 'low' : t)), [])
-  const dpr = tier === 'high' ? 1 : tier === 'medium' ? 0.85 : 0.7
+  const dpr = tier === 'high' ? 1 : tier === 'medium' ? 0.8 : 0.65
   return (
     <Canvas
       shadows
@@ -985,6 +1030,7 @@ export default function Hero3D({ ctl, quality = 'high', active = true, onContext
         <KitchenStage ctl={ctl} quality={tier} />
         <MicroStage ctl={ctl} />
         <StudioStage ctl={ctl} quality={tier} />
+        <Preload all />
       </Suspense>
     </Canvas>
   )

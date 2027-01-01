@@ -230,6 +230,10 @@ function buildPurifier() {
   add('TopCap', RB(1.01, 0.09, 0.78, 4, 0.035), gloss, [0, 2.075, -0.005])
   add('TopTrim', RB(1.0, 0.012, 0.765, 2, 0.005), chrome, [0, 2.032, 0])
 
+  // Top intake basin on the cap: dark well with a thin chrome ring; the glass pours in here.
+  add('IntakeWell', new THREE.CylinderGeometry(0.17, 0.17, 0.012, 48), satin, [-0.08, 2.118, 0.26])
+  add('IntakeRing', new THREE.TorusGeometry(0.185, 0.011, 12, 48), chrome, [-0.08, 2.123, 0.26], [Math.PI / 2, 0, 0])
+
   // Dark glass display panel; the runtime texture adds ticks, splash and wordmark
   add('Display', RB(0.86, 0.56, 0.05, 5, 0.045), panel, [0.005, 1.7, 0.365])
   add('DisplayTrim', RB(0.88, 0.008, 0.02, 2, 0.004), chrome, [0.005, 1.405, 0.38])
