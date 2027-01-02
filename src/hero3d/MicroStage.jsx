@@ -1,587 +1,578 @@
 /* eslint-disable react-hooks/immutability */
-// Real 3D microscopic environment: translucent membrane organisms with
-// internal structure, tails, suspended particles and depth haze.
-// Positioned below the kitchen at y = MICRO_Y so one camera can travel there.
+// Microscopic world at y = MICRO_Y.
+// Art direction: real darkfield / phase-contrast macro cinematography — delicate translucent gelatin
+// membranes with subsurface scattering, 8 shimmering ctenophore comb rows (cyan -> soft violet),
+// glassy silica diatoms with pore striae, subtle flagella (no spikes, no faces, no slime),
+// multi-depth bokeh marine snow and luminous sun-shaft aqua water.
+// No refractClass tags here: micro meshes render directly into rtBack, rtScene and screen.
 import { useMemo, useRef } from 'react'
 import * as THREE from 'three'
-import { useFrame } from '@react-three/fiber'
-import { MICRO_Y } from './controller.js'
+import { useFrame, useThree } from '@react-three/fiber'
+import { MICRO_Y } from './constants.js'
+import { getKitchenTextures } from './kitchenTextures.js'
 
-const MEMBRANE_VERT = /* glsl */ `
-  uniform float uTime;
-  uniform float uSeed;
-  uniform float uWobble;
-  varying vec3 vN;
-  varying vec3 vV;
-  varying vec3 vLocal;
-  void main() {
-    vec3 p = position;
-    float w = sin(p.y * 3.4 + uTime * 0.75 + uSeed) * 0.55
-            + sin(p.x * 4.2 + p.z * 2.6 + uTime * 0.5 + uSeed * 2.0) * 0.45;
-    p += normal * w * uWobble;
-    vLocal = p;
-    vec4 mv = modelViewMatrix * vec4(p, 1.0);
-    vN = normalize(normalMatrix * normal);
-    vV = normalize(-mv.xyz);
-    gl_Position = projectionMatrix * mv;
-  }
+const BACKDROP_VERT = /* glsl */ `
+varying vec3 vDir;
+varying vec4 vClip;
+void main() {
+  vDir = normalize(position);
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vClip = projectionMatrix * mv;
+  gl_Position = vClip;
+}
 `
 
-const MEMBRANE_FRAG = /* glsl */ `
-  uniform float uTime;
-  uniform float uOpacity;
-  uniform vec3 uTintA;
-  uniform vec3 uTintB;
-  uniform vec3 uTintC;
-  uniform float uSeed;
-  varying vec3 vN;
-  varying vec3 vV;
-  varying vec3 vLocal;
-  void main() {
-    float d = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
-    float f = pow(1.0 - d, 2.1);
-    float f2 = pow(1.0 - d, 5.0);
-    float ribs = smoothstep(0.3, 0.95, 0.5 + 0.5 * sin(vLocal.y * 24.0 + uSeed * 4.0 + sin(vLocal.x * 9.0 + uTime * 0.6) * 1.4));
-    float shimmer = 0.5 + 0.5 * sin(vLocal.x * 7.0 + vLocal.z * 6.0 + uTime * 0.7 + uSeed);
-    vec3 col = mix(uTintA, uTintB, clamp(f * 0.95 + 0.12, 0.0, 1.0));
-    col = mix(col, uTintC, clamp(f2 * 0.8, 0.0, 1.0));
-    col += vec3(0.80, 0.95, 1.0) * shimmer * 0.055;
-    float a = uOpacity * clamp(0.05 + f * 0.52 + f2 * 0.3 + ribs * 0.06, 0.0, 0.92);
-    gl_FragColor = vec4(col, a);
-  }
+const BACKDROP_FRAG = /* glsl */ `
+uniform float uTime;
+uniform sampler2D uCausticTex;
+varying vec3 vDir;
+varying vec4 vClip;
+
+void main() {
+  vec2 uv = vClip.xy / vClip.w * 0.5 + 0.5;
+
+  // Deep darkfield water column: abyssal teal below, soft sunlit aqua shaft zone upper-right (never washed out).
+  vec3 deepTeal = vec3(0.006, 0.034, 0.052);
+  vec3 midTeal = vec3(0.016, 0.092, 0.124);
+  vec3 sunAqua = vec3(0.072, 0.245, 0.29);
+
+  float vert = smoothstep(0.0, 1.0, uv.y);
+  vec3 col = mix(deepTeal, midTeal, smoothstep(0.05, 0.85, vert));
+  float glow = exp(-pow((uv.x - 0.74) / 0.52, 2.0) - pow((uv.y - 0.95) / 0.58, 2.0));
+  col = mix(col, sunAqua, glow * 0.8);
+
+  // Volumetric sun shafts slanting from upper-right into dark water.
+  float axis = uv.x * 0.72 + uv.y * 0.56;
+  float raysA = pow(0.5 + 0.5 * sin(axis * 34.0 + uTime * 0.11 + 1.4 * sin(axis * 11.0 - uTime * 0.07)), 3.0);
+  float raysB = pow(0.5 + 0.5 * sin(axis * 13.0 - uTime * 0.05 + 0.9 * cos(axis * 23.0 + uTime * 0.09)), 2.0);
+  float shaftMask = smoothstep(0.12, 1.0, uv.y) * smoothstep(0.22, 0.75, uv.x) * (0.3 + 0.7 * glow);
+  col += vec3(0.03, 0.082, 0.092) * (raysA * 0.45 + raysB * 0.55) * shaftMask;
+
+  // Subtle surface caustic lace very high in the column.
+  vec2 cuv1 = uv * vec2(2.4, 1.7) + vec2(uTime * 0.012, -uTime * 0.009);
+  vec2 cuv2 = uv * vec2(1.9, 2.3) + vec2(-uTime * 0.01, uTime * 0.011);
+  float cWeb = texture2D(uCausticTex, cuv1).r * texture2D(uCausticTex, cuv2).g;
+  col += vec3(0.08, 0.22, 0.24) * cWeb * 0.95 * pow(uv.y, 2.8) * smoothstep(0.2, 0.75, uv.x);
+
+  // Gentle depth vignette at bottom edge (stays deep teal, never pure black).
+  col *= mix(0.78, 1.02, smoothstep(0.0, 0.32, uv.y));
+
+  // Left-hand dark-teal optical scrim for porcelain typography — blends into deep water (no black border).
+  vec3 scrimCol = vec3(0.005, 0.027, 0.042);
+  col = mix(col, scrimCol, (1.0 - smoothstep(0.05, 0.50, uv.x)) * 0.82);
+
+  gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
 `
 
-function ellipsoidProfile(R, H, n = 30) {
-  const pts = []
-  for (let i = 0; i <= n; i++) {
-    const a = -Math.PI / 2 + (i / n) * Math.PI
-    pts.push(new THREE.Vector2(Math.max(Math.cos(a) * R, 0.001), Math.sin(a) * H))
-  }
-  return pts
-}
+const ORG_VERT = /* glsl */ `
+uniform float uTime;
+uniform float uSeed;
+uniform float uWobble;
+uniform float uFlag;
+varying vec3 vWorldPos;
+varying vec3 vNormal;
+varying vec3 vViewPos;
+varying vec3 vLocal;
+varying vec2 vUv;
 
-function capsuleProfile(R, L, cap = 10) {
-  const pts = []
-  for (let i = 0; i <= cap; i++) {
-    const a = -Math.PI / 2 + (i / cap) * (Math.PI / 2)
-    pts.push(new THREE.Vector2(Math.max(Math.cos(a) * R, 0.001), -L + Math.sin(a) * R))
-  }
-  pts.push(new THREE.Vector2(R, -L + (2 * L) / 3))
-  pts.push(new THREE.Vector2(R, -L / 3))
-  pts.push(new THREE.Vector2(R, L - (2 * L) / 3))
-  for (let i = 0; i <= cap; i++) {
-    const a = (i / cap) * (Math.PI / 2)
-    pts.push(new THREE.Vector2(Math.max(Math.cos(a) * R, 0.001), L + Math.sin(a) * R))
-  }
-  return pts
-}
+void main() {
+  vec3 p = position;
+  vec3 n = normal;
+  vUv = uv;
 
-function makeOrganismGeometry(kind) {
-  let g
-  if (kind === 'rod') {
-    g = new THREE.LatheGeometry(capsuleProfile(0.19, 0.4), 48)
-    g.rotateZ(Math.PI / 2)
-  } else if (kind === 'needle') {
-    g = new THREE.LatheGeometry(capsuleProfile(0.085, 0.62), 40)
-    g.rotateZ(Math.PI / 2)
-  } else if (kind === 'lens') {
-    g = new THREE.LatheGeometry(ellipsoidProfile(0.56, 0.075, 24), 64)
+  if (uFlag > 0.5) {
+    // Delicate tapered flagellum: uv.x runs 0 (base) -> 1 (tip).
+    float f = clamp(uv.x, 0.0, 1.0);
+    p.x += sin(f * 7.5 - uTime * 2.6 + uSeed) * 0.085 * f * f;
+    p.z += cos(f * 6.2 - uTime * 2.1 + uSeed * 1.3) * 0.065 * f * f;
   } else {
-    g = new THREE.LatheGeometry(ellipsoidProfile(0.33, 0.56, 30), 56)
+    // Soft gelatin peristalsis + swimming bend (smooth, rounded — never spiky).
+    float w = sin(p.y * 3.2 - uTime * 1.25 + uSeed) * 0.55
+            + sin(p.x * 3.8 + p.z * 3.1 + uTime * 0.85 + uSeed * 1.7) * 0.45;
+    p += n * w * uWobble;
+    p.x += sin(p.y * 2.4 - uTime * 1.05 + uSeed) * 0.04 * (p.y * p.y + 0.2);
+  }
+
+  vLocal = p;
+  vec4 wp = modelMatrix * vec4(p, 1.0);
+  vWorldPos = wp.xyz;
+  vNormal = normalize(mat3(modelMatrix) * n);
+  vec4 mv = viewMatrix * wp;
+  vViewPos = mv.xyz;
+  gl_Position = projectionMatrix * mv;
+}
+`
+
+const ORG_FRAG = /* glsl */ `
+uniform float uTime;
+uniform float uSeed;
+uniform vec3 uRadii;
+uniform float uComb;
+uniform float uViolet;
+uniform float uStriae;
+uniform float uOpacity;
+uniform float uFocusDist;
+uniform float uDiatom; // 0 membrane, 1 round silica disc, 2 boat diatom
+uniform float uDiscR;
+uniform float uFlag;
+
+varying vec3 vWorldPos;
+varying vec3 vNormal;
+varying vec3 vViewPos;
+varying vec3 vLocal;
+varying vec2 vUv;
+
+void main() {
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  if (dot(N, V) < 0.0) N = -N;
+
+  float ndv = clamp(dot(N, V), 0.0, 1.0);
+  float fres = pow(1.0 - ndv, 2.4);
+  float fresSharp = pow(1.0 - ndv, 5.5);
+
+  vec3 L = normalize(vec3(-0.42, 0.82, 0.38));
+  float wrap = pow(clamp((dot(N, L) + 0.68) / 1.68, 0.0, 1.0), 1.65);
+  vec3 R = reflect(-V, N);
+  float spec = pow(max(dot(R, normalize(vec3(-0.45, 0.78, 0.42))), 0.0), 110.0);
+  float sheen = pow(max(dot(R, L), 0.0), 16.0) * 0.16;
+
+  vec3 q = vLocal / max(uRadii, vec3(0.001));
+  float ang = atan(vLocal.z, vLocal.x);
+
+  // Translucent gelatin base with subsurface scattering.
+  vec3 aquaDeep = vec3(0.14, 0.42, 0.50);
+  vec3 aquaIce = vec3(0.60, 0.92, 0.97);
+  vec3 baseCol = mix(aquaDeep, aquaIce, clamp(wrap * 0.62 + fres * 0.38, 0.0, 1.0));
+
+  // Occasional violet membrane tint.
+  vec3 violetCol = vec3(0.54, 0.44, 0.90);
+  baseCol = mix(baseCol, violetCol, uViolet * (0.28 + 0.72 * fres));
+
+  // Internal pearl-like organelles / density lobes (soft, out of focus).
+  vec3 q0 = q - vec3(0.10, -0.14, 0.06);
+  float core = exp(-dot(q0 * vec3(1.5, 1.1, 1.5), q0 * vec3(1.5, 1.1, 1.5)) * 4.2);
+  vec3 q1 = q - vec3(-0.24, 0.34, -0.08);
+  float vesicle = exp(-dot(q1, q1) * 15.0);
+
+  // Fine organic cytoplasm texture + pellicle striae (no ribs, no spikes).
+  float gran = sin(q.x * 31.0 + sin(q.y * 23.0 + uSeed)) * sin(q.y * 37.0 + sin(q.z * 29.0)) * sin(q.z * 27.0);
+  float striae = uStriae > 0.5 ? sin(ang * uStriae + q.y * 1.6) * 0.5 + 0.5 : 0.0;
+
+  vec3 col = baseCol * (0.44 + 0.95 * wrap);
+  col += vec3(0.8, 0.98, 1.0) * fresSharp * 0.98;
+  col += vec3(0.32, 0.86, 1.0) * fres * 0.3;
+  col += vec3(0.88, 0.99, 1.0) * core * 0.22;
+  col += mix(vec3(0.45, 0.88, 0.96), vec3(0.72, 0.56, 1.0), uViolet) * vesicle * 0.18;
+  col *= 1.0 + (gran * 0.05 + striae * 0.055);
+
+  float alpha = uOpacity * clamp(0.14 + fres * 0.56 + wrap * 0.13 + core * 0.16 + spec * 0.5, 0.0, 0.92);
+
+  if (uFlag > 0.5) {
+    col = mix(vec3(0.42, 0.85, 0.96), vec3(0.85, 0.99, 1.0), fres) * 1.25;
+    alpha = uOpacity * clamp(0.26 + fres * 0.55, 0.0, 0.85) * (1.0 - vUv.x * 0.4);
+  } else if (uDiatom < 0.5 && uComb > 0.01) {
+    // 8 ctenophore comb rows: narrow meridional bands of beating cilia with cyan-violet diffraction.
+    float band = pow(max(0.0, cos(ang * 8.0)), 60.0) * smoothstep(0.96, 0.42, abs(q.y));
+    float beat = 0.6 + 0.4 * sin(q.y * 48.0 - uTime * 9.0 + uSeed);
+    float iri = 0.5 + 0.5 * sin(q.y * 11.0 + uTime * 0.75 + uSeed * 2.0 + ndv * 3.0);
+    vec3 combCol = mix(vec3(0.42, 0.94, 1.0), vec3(0.68, 0.52, 1.0), iri);
+    col += combCol * band * beat * uComb * 1.25;
+    col += combCol * pow(band, 0.35) * uComb * 0.085; // faint adjacent comb glow
+    alpha = clamp(alpha + band * beat * uComb * 0.38, 0.0, 0.94);
+  } else if (uDiatom > 0.5 && uDiatom < 1.5) {
+    // Round Coscinodiscus silica frustule: radial + concentric pore lattice and central rosette.
+    float r = clamp(length(vLocal.xz) / max(uDiscR, 0.001), 0.0, 1.2);
+    float a = atan(vLocal.z, vLocal.x);
+    float radLines = pow(0.5 + 0.5 * sin(a * 108.0), 2.2);
+    float rings = pow(0.5 + 0.5 * sin(r * 145.0), 1.8);
+    float pores = radLines * rings;
+    float rosette = exp(-r * r * 160.0) * (0.5 + 0.5 * pow(max(0.0, cos(a * 10.0)), 4.0));
+    float rimBand = smoothstep(0.86, 1.0, r) * (1.0 - smoothstep(1.0, 1.06, r));
+    vec3 laceCol = mix(vec3(0.55, 0.92, 1.0), vec3(0.78, 0.68, 1.0), uViolet + 0.18 * sin(r * 12.0 + uTime * 0.4));
+    col = mix(col, laceCol * 1.05, pores * 0.45);
+    col += laceCol * (rosette * 0.85 + rimBand * 0.88);
+    alpha = uOpacity * clamp(0.14 + pores * 0.28 + fres * 0.55 + rimBand * 0.32 + spec * 0.4, 0.0, 0.9);
+  } else if (uDiatom >= 1.5) {
+    // Navicula boat diatom: fine parallel striae across length and central raphe line along x.
+    float lines = pow(0.5 + 0.5 * sin(q.x * 82.0), 2.0);
+    float raphe = exp(-q.z * q.z * 900.0);
+    col += vec3(0.62, 0.95, 1.0) * (lines * 0.28 + raphe * 0.34);
+    alpha = uOpacity * clamp(alpha + lines * 0.08 + raphe * 0.1, 0.0, 0.86);
+  }
+
+  // Specular window glints & broad satin sheen (restrained, jewel-like).
+  col += vec3(1.0, 0.99, 0.95) * spec * 1.35 + vec3(0.75, 0.97, 1.0) * sheen;
+
+  // Depth-of-field optical softening & water haze with distance from focal plane.
+  float viewDist = -vViewPos.z;
+  float dof = smoothstep(1.2, 6.8, abs(viewDist - uFocusDist));
+  vec3 haze = vec3(0.018, 0.085, 0.12);
+  col = mix(col, haze, dof * 0.48);
+  alpha *= 1.0 - dof * 0.28;
+
+  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.95));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`
+
+const BOKEH_VERT = /* glsl */ `
+attribute float aSize;
+attribute float aAlpha;
+attribute float aSeed;
+uniform float uTime;
+uniform float uPixelH;
+uniform float uFocusZ;
+varying float vAlpha;
+varying float vSeed;
+void main() {
+  vec3 p = position;
+  p.x += sin(uTime * 0.13 + aSeed * 12.3) * 0.32;
+  p.y += sin(uTime * 0.10 + aSeed * 23.7) * 0.26 + sin(uTime * 0.04 + aSeed * 5.0) * 0.3;
+  p.z += cos(uTime * 0.09 + aSeed * 17.1) * 0.18;
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  float viewZ = max(0.35, -mv.z);
+  float dz = abs(p.z - uFocusZ);
+  // Circle of confusion grows away from focal plane; brightness conserves energy (dims).
+  float coc = 1.0 + dz * 0.42;
+  float worldSize = aSize * coc;
+  gl_PointSize = clamp(worldSize * (uPixelH * projectionMatrix[1][1] * 0.5) / viewZ, 1.2, 210.0);
+  float nearFade = smoothstep(0.45, 1.9, viewZ);
+  float farFade = exp(-viewZ * 0.045);
+  float energy = 1.0 / (1.0 + dz * dz * 0.22);
+  vAlpha = aAlpha * nearFade * farFade * energy;
+  vSeed = aSeed;
+  gl_Position = projectionMatrix * mv;
+}
+`
+
+const BOKEH_FRAG = /* glsl */ `
+uniform vec3 uColor;
+uniform float uBokeh;
+uniform float uVis;
+varying float vAlpha;
+varying float vSeed;
+void main() {
+  vec2 c = gl_PointCoord - 0.5;
+  float d = length(c) * 2.0;
+  if (d > 1.0) discard;
+  float disc;
+  if (uBokeh > 0.5) {
+    // Smooth optical bokeh disc with soft Gaussian falloff (no outlined ring).
+    disc = pow(smoothstep(1.0, 0.12, d), 1.45);
+  } else {
+    disc = exp(-d * d * 4.2) * smoothstep(1.0, 0.65, d);
+  }
+  vec3 col = uColor * (0.85 + 0.3 * vSeed);
+  gl_FragColor = vec4(col, vAlpha * disc * uVis);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`
+
+/* ------------------------------------------------------------------ */
+/* Geometry builders                                                   */
+/* ------------------------------------------------------------------ */
+
+function makeOvalGeo(rx, ry, rz, pinch = 0) {
+  const g = new THREE.SphereGeometry(1, 72, 56)
+  const pos = g.attributes.position
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i)
+    const y = pos.getY(i)
+    const z = pos.getZ(i)
+    const k = 1 - pinch * y
+    pos.setXYZ(i, x * rx * k, y * ry, z * rz * k)
   }
   g.computeVertexNormals()
   return g
 }
 
-function Membrane({ tintA, tintB, tintC, opacity, wobble, seed }) {
-  const mat = useMemo(
-    () =>
-      new THREE.ShaderMaterial({
-        uniforms: {
-          uTime: { value: 0 },
-          uSeed: { value: seed },
-          uWobble: { value: wobble },
-          uOpacity: { value: opacity },
-          uTintA: { value: new THREE.Color(tintA) },
-          uTintB: { value: new THREE.Color(tintB) },
-          uTintC: { value: new THREE.Color(tintC) },
-        },
-        vertexShader: MEMBRANE_VERT,
-        fragmentShader: MEMBRANE_FRAG,
-        transparent: true,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        blending: THREE.NormalBlending,
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
-  )
-  return mat
+function makeDiscGeo(R, halfH) {
+  const prof = [
+    [0.0, -1.0],
+    [0.36, -1.0],
+    [0.8, -0.93],
+    [0.965, -0.62],
+    [1.0, 0.0],
+    [0.965, 0.62],
+    [0.8, 0.93],
+    [0.36, 1.0],
+    [0.0, 1.0],
+  ].map(([r, y]) => new THREE.Vector2(Math.max(0.0002, r * R), y * halfH))
+  return new THREE.LatheGeometry(prof, 96)
 }
 
-const CYAN = { tintA: '#1f9aaf', tintB: '#9cebf4', tintC: '#c9c6ff' }
-const ICE = { tintA: '#2a86a6', tintB: '#bfe9f7', tintC: '#d7d2ff' }
-const VIOLET = { tintA: '#3a6f9e', tintB: '#a9d8f2', tintC: '#b7a6ff' }
+function makeFlagellumGeo(radius, length, bendX, bendZ) {
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(bendX * 0.3, -length * 0.33, bendZ * 0.2),
+    new THREE.Vector3(bendX * 0.75, -length * 0.68, bendZ * 0.7),
+    new THREE.Vector3(bendX, -length, bendZ),
+  ])
+  return new THREE.TubeGeometry(curve, 36, radius, 8, false)
+}
 
-function Organism({
-  position,
-  rotation = [0, 0, 0],
-  scale = 1,
-  kind = 'ovoid',
-  palette = CYAN,
-  opacity = 1,
-  wobble = 0.022,
-  drift = 1,
-  seed = 1,
-  tail = false,
-  nucleus = true,
-  nucleusColor = '#b8a8ff',
-}) {
-  const geo = useMemo(() => makeOrganismGeometry(kind), [kind])
-  const mat = Membrane({ ...palette, opacity, wobble, seed })
-  const tailMat = Membrane({ ...palette, tintB: '#c4f1fa', opacity: opacity * 0.6, wobble: 0.05, seed: seed + 3 })
-  const tailGeo = useMemo(() => {
-    if (!tail) return null
-    const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0.52, 0),
-      new THREE.Vector3(0.1, 0.76, 0.03),
-      new THREE.Vector3(0.34, 0.9, 0.0),
-      new THREE.Vector3(0.62, 0.84, -0.04),
-      new THREE.Vector3(0.84, 0.62, -0.06),
-      new THREE.Vector3(1.02, 0.4, -0.04),
-    ])
-    return new THREE.TubeGeometry(curve, 44, 0.03, 8, false)
-  }, [tail])
+/* ------------------------------------------------------------------ */
+/* Organism catalogue                                                  */
+/* ------------------------------------------------------------------ */
+
+const ORGANISMS = [
+  // Hero ctenophore-like comb jellies (smooth ovals, 8 shimmering comb rows, zero spikes).
+  { kind: 'jelly', pos: [1.42, 0.48, 0.55], radii: [0.42, 0.62, 0.38], rot: [0.14, 0.4, -0.22], pinch: 0.08, wobble: 0.014, comb: 1.0, violet: 0.1, opacity: 0.95, seed: 1.3, sway: 1.0 },
+  { kind: 'jelly', pos: [2.82, -0.28, -1.35], radii: [0.48, 0.72, 0.44], rot: [-0.1, -0.45, 0.3], pinch: 0.1, wobble: 0.016, comb: 1.0, violet: 0.44, opacity: 0.95, seed: 4.7, sway: 0.85 },
+  { kind: 'jelly', pos: [0.92, -0.82, -1.9], radii: [0.28, 0.42, 0.26], rot: [0.2, 0.8, -0.32], pinch: 0.08, wobble: 0.012, comb: 0.9, violet: 0.06, opacity: 0.92, seed: 7.1, sway: 1.2 },
+  { kind: 'jelly', pos: [3.55, 1.05, -3.4], radii: [0.5, 0.76, 0.46], rot: [0.1, 0.3, 0.26], pinch: 0.1, wobble: 0.015, comb: 0.85, violet: 0.3, opacity: 0.92, seed: 9.4, sway: 0.7 },
+  { kind: 'jelly', pos: [0.68, 1.18, -0.6], radii: [0.22, 0.33, 0.2], rot: [0.2, 0.2, 0.34], pinch: 0.08, wobble: 0.01, comb: 0.95, violet: 0.22, opacity: 0.9, seed: 12.2, sway: 1.15 },
+
+  // Slender translucent ciliates with delicate trailing flagella at posterior tip only.
+  { kind: 'ciliate', pos: [2.02, -1.02, 1.0], radii: [0.24, 0.68, 0.22], rot: [0.08, 0.5, -0.48], pinch: 0.16, wobble: 0.011, comb: 0, striae: 46, violet: 0.08, opacity: 0.95, seed: 15.8, sway: 1.1, flagella: true },
+  { kind: 'ciliate', pos: [3.25, 0.22, -0.25], radii: [0.2, 0.76, 0.19], rot: [0.05, -0.3, 0.42], pinch: 0.18, wobble: 0.01, comb: 0, striae: 54, violet: 0.28, opacity: 0.92, seed: 21.3, sway: 0.9, flagella: true },
+
+  // Glassy silica diatoms (round pillbox & boat-shaped).
+  { kind: 'diatom', pos: [2.48, 0.92, 0.85], radii: [0.45, 0.45, 0.45], discR: 0.45, halfH: 0.045, rot: [1.15, 0.3, 0.32], wobble: 0, violet: 0.14, opacity: 0.95, seed: 26.0, sway: 0.8 },
+  { kind: 'diatom', pos: [1.02, -0.18, -2.8], radii: [0.33, 0.33, 0.33], discR: 0.33, halfH: 0.034, rot: [1.32, -0.4, -0.24], wobble: 0, violet: 0.34, opacity: 0.92, seed: 31.7, sway: 1.0 },
+  { kind: 'boat', pos: [3.0, -1.22, 0.15], radii: [0.44, 0.13, 0.17], rot: [0.28, 0.2, 0.36], wobble: 0.003, striae: 0, violet: 0.2, opacity: 0.95, seed: 37.5, sway: 0.9 },
+  { kind: 'boat', pos: [0.86, 1.05, -3.1], radii: [0.36, 0.11, 0.14], rot: [-0.2, 0.5, -0.28], wobble: 0.003, striae: 0, violet: 0.0, opacity: 0.9, seed: 42.1, sway: 1.05 },
+]
+
+export default function MicroStage({ ctl = null, frozenTime = null }) {
   const groupRef = useRef()
-  const mounted = useRef(false)
+  const backdropRef = useRef()
+  const itemRefs = useRef([])
+  const timeU = useMemo(() => ({ value: 0 }), [])
+  const focusDistU = useMemo(() => ({ value: 6.0 }), [])
+  const focusZU = useMemo(() => ({ value: 0.0 }), [])
+  const visU = useMemo(() => ({ value: 0 }), [])
+  const { size } = useThree()
+  const tmpV = useMemo(() => new THREE.Vector3(), [])
 
-  useFrame((state) => {
-    const t = state.clock.elapsedTime
-    mat.uniforms.uTime.value = t
-    if (tailMat) tailMat.uniforms.uTime.value = t
-    const g = groupRef.current
-    if (!g) return
-    // Graceful, slow drift at different rates per organism.
-    g.position.x = position[0] + Math.sin(t * 0.1 * drift + seed) * 0.3
-    g.position.y = position[1] + Math.cos(t * 0.085 * drift + seed * 1.7) * 0.22
-    g.position.z = position[2] + Math.sin(t * 0.065 * drift + seed * 0.6) * 0.2
-    g.rotation.y = rotation[1] + t * 0.04 * drift + Math.sin(t * 0.12 + seed) * 0.14
-    g.rotation.z = rotation[2] + Math.sin(t * 0.14 + seed * 0.8) * 0.12
-    if (!mounted.current) mounted.current = true
-  })
-
-  return (
-    <group ref={groupRef} position={position} rotation={rotation} scale={scale}>
-      <mesh geometry={geo} material={mat} frustumCulled={false} renderOrder={1} />
-      {tailGeo && <mesh geometry={tailGeo} material={tailMat} frustumCulled={false} renderOrder={1} />}
-      {nucleus && (
-        <>
-          <mesh position={[0.03, 0.06, 0.02]} renderOrder={1}>
-            <sphereGeometry args={[kind === 'lens' ? 0.2 : 0.13, 24, 18]} />
-            <meshBasicMaterial
-              color={nucleusColor}
-              transparent
-              opacity={0.22 * opacity}
-              blending={THREE.AdditiveBlending}
-              depthWrite={false}
-              fog={false}
-            />
-          </mesh>
-          <mesh position={[kind === 'rod' ? 0.2 : -0.07, kind === 'rod' ? 0.02 : -0.12, 0.04]} renderOrder={1}>
-            <sphereGeometry args={[0.05, 16, 12]} />
-            <meshBasicMaterial
-              color="#d8fbff"
-              transparent
-              opacity={0.3 * opacity}
-              blending={THREE.AdditiveBlending}
-              depthWrite={false}
-              fog={false}
-            />
-          </mesh>
-          <mesh position={[kind === 'rod' ? -0.22 : 0.11, kind === 'rod' ? 0.03 : -0.05, -0.05]} renderOrder={1}>
-            <sphereGeometry args={[0.032, 14, 10]} />
-            <meshBasicMaterial
-              color="#c6c0ff"
-              transparent
-              opacity={0.35 * opacity}
-              blending={THREE.AdditiveBlending}
-              depthWrite={false}
-              fog={false}
-            />
-          </mesh>
-        </>
-      )}
-    </group>
-  )
-}
-
-const PARTICLE_VERT = /* glsl */ `
-  attribute float aSize;
-  attribute float aPhase;
-  attribute float aTint;
-  uniform float uTime;
-  uniform float uPixelRatio;
-  varying float vTint;
-  varying float vFade;
-  void main() {
-    vec3 p = position;
-    p.x += sin(uTime * 0.11 + aPhase * 6.2831) * 0.45;
-    p.y += cos(uTime * 0.085 + aPhase * 9.4248) * 0.32;
-    p.z += sin(uTime * 0.07 + aPhase * 4.0) * 0.25;
-    vec4 mv = modelViewMatrix * vec4(p, 1.0);
-    gl_Position = projectionMatrix * mv;
-    float dist = max(0.6, -mv.z);
-    gl_PointSize = aSize * uPixelRatio * (62.0 / dist);
-    vTint = aTint;
-    vFade = smoothstep(26.0, 6.0, dist) * smoothstep(0.6, 2.2, dist);
-  }
-`
-
-const PARTICLE_FRAG = /* glsl */ `
-  uniform float uOpacity;
-  varying float vTint;
-  varying float vFade;
-  void main() {
-    vec2 c = gl_PointCoord - 0.5;
-    float d = length(c);
-    if (d > 0.5) discard;
-    float soft = smoothstep(0.5, 0.05, d);
-    vec3 aqua = vec3(0.60, 0.92, 1.0);
-    vec3 ice = vec3(0.90, 0.97, 1.0);
-    vec3 violet = vec3(0.76, 0.70, 1.0);
-    vec3 col = mix(aqua, ice, smoothstep(0.0, 0.55, vTint));
-    col = mix(col, violet, smoothstep(0.72, 1.0, vTint));
-    float alpha = soft * soft * vFade * uOpacity;
-    gl_FragColor = vec4(col, alpha);
-  }
-`
-
-function makeRng(seed) {
-  let s = seed >>> 0
-  return () => {
-    s += 0x6d2b79f5
-    let t = s
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
-
-function Particles({ ctl }) {
-  const count = 680
-  const geo = useMemo(() => {
-    const r = makeRng(4411)
-    const pos = new Float32Array(count * 3)
-    const size = new Float32Array(count)
-    const phase = new Float32Array(count)
-    const tint = new Float32Array(count)
-    for (let i = 0; i < count; i++) {
-      pos[i * 3] = (r() - 0.5) * 18
-      pos[i * 3 + 1] = (r() - 0.5) * 11
-      pos[i * 3 + 2] = -13 + r() * 18
-      size[i] = 0.7 + r() * r() * 3.4
-      phase[i] = r()
-      tint[i] = r()
-    }
-    const g = new THREE.BufferGeometry()
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-    g.setAttribute('aSize', new THREE.BufferAttribute(size, 1))
-    g.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1))
-    g.setAttribute('aTint', new THREE.BufferAttribute(tint, 1))
-    return g
-  }, [])
-  const mat = useMemo(
-    () =>
-      new THREE.ShaderMaterial({
+  const items = useMemo(() => {
+    return ORGANISMS.map((o, idx) => {
+      let geo
+      let radii = o.radii
+      if (o.kind === 'diatom') {
+        geo = makeDiscGeo(o.discR, o.halfH)
+        // For disc shader radial math uses local xz; set uRadii uniform for generic code path.
+        radii = [o.discR, o.halfH, o.discR]
+      } else {
+        geo = makeOvalGeo(o.radii[0], o.radii[1], o.radii[2], o.pinch || 0)
+      }
+      const uDiatom = o.kind === 'diatom' ? 1 : o.kind === 'boat' ? 2 : 0
+      const mat = new THREE.ShaderMaterial({
         uniforms: {
-          uTime: { value: 0 },
-          uOpacity: { value: 0.7 },
-          uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+          uTime: timeU,
+          uSeed: { value: o.seed },
+          uWobble: { value: o.wobble || 0 },
+          uFlag: { value: 0 },
+          uRadii: { value: new THREE.Vector3(...radii) },
+          uComb: { value: o.comb || 0 },
+          uViolet: { value: o.violet || 0 },
+          uStriae: { value: o.striae || 0 },
+          uOpacity: { value: o.opacity ?? 1 },
+          uFocusDist: focusDistU,
+          uDiatom: { value: uDiatom },
+          uDiscR: { value: o.discR || o.radii[0] },
         },
-        vertexShader: PARTICLE_VERT,
-        fragmentShader: PARTICLE_FRAG,
+        vertexShader: ORG_VERT,
+        fragmentShader: ORG_FRAG,
         transparent: true,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      }),
-    []
-  )
-  useFrame((state) => {
-    if (ctl.micro < 0.002) return
-    mat.uniforms.uTime.value = state.clock.elapsedTime
-    mat.uniforms.uOpacity.value = 0.7 * ctl.micro
-  })
-  return <points geometry={geo} material={mat} position={[0, MICRO_Y, 0]} frustumCulled={false} renderOrder={3} />
-}
+        side: THREE.FrontSide,
+        toneMapped: true,
+      })
 
-function Bokeh({ ctl }) {
-  const count = 10
-  const meshRef = useRef()
-  const dummy = useMemo(() => new THREE.Object3D(), [])
-  const seeds = useMemo(() => {
-    const r = makeRng(9821)
-    return Array.from({ length: count }, () => ({
-      x: (r() - 0.5) * 11,
-      y: (r() - 0.5) * 6,
-      z: -7 + r() * 8.5,
-      s: 0.13 + r() * 0.28,
-      ph: r() * 6.28,
-      sp: 0.05 + r() * 0.08,
-    }))
-  }, [])
-  const mat = useMemo(
-    () =>
-      new THREE.MeshBasicMaterial({
-        color: '#8fdfee',
-        transparent: true,
-        opacity: 0.024,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        fog: false,
-      }),
-    []
-  )
-  useFrame((state) => {
-    const t = state.clock.elapsedTime
-    if (!meshRef.current || ctl.micro < 0.002) return
-    seeds.forEach((s, i) => {
-      dummy.position.set(s.x + Math.sin(t * s.sp + s.ph) * 0.5, MICRO_Y + s.y + Math.cos(t * s.sp * 0.8 + s.ph) * 0.35, s.z)
-      dummy.scale.setScalar(s.s * ctl.micro)
-      dummy.updateMatrix()
-      meshRef.current.setMatrixAt(i, dummy.matrix)
+      const flagMat = o.flagella
+        ? new THREE.ShaderMaterial({
+            uniforms: {
+              uTime: timeU,
+              uSeed: { value: o.seed + 3.1 },
+              uWobble: { value: 0 },
+              uFlag: { value: 1 },
+              uRadii: { value: new THREE.Vector3(...radii) },
+              uComb: { value: 0 },
+              uViolet: { value: o.violet || 0 },
+              uStriae: { value: 0 },
+              uOpacity: { value: 0.95 },
+              uFocusDist: focusDistU,
+              uDiatom: { value: 0 },
+              uDiscR: { value: o.radii[0] },
+            },
+            vertexShader: ORG_VERT,
+            fragmentShader: ORG_FRAG,
+            transparent: true,
+            depthWrite: false,
+            side: THREE.FrontSide,
+            toneMapped: true,
+          })
+        : null
+
+      const flagGeos = []
+      if (o.flagella) {
+        const ry = o.radii[1]
+        flagGeos.push({
+          geo: makeFlagellumGeo(0.0034, ry * 1.15, 0.05, 0.02),
+          pos: [0.02, -ry * 0.96, 0],
+        })
+        flagGeos.push({
+          geo: makeFlagellumGeo(0.0028, ry * 0.88, -0.04, 0.04),
+          pos: [-0.02, -ry * 0.95, 0.01],
+        })
+      }
+
+      return { cfg: o, geo, mat, flagMat, flagGeos, idx }
     })
-    meshRef.current.instanceMatrix.needsUpdate = true
-  })
-  return (
-    <instancedMesh ref={meshRef} args={[undefined, undefined, count]} material={mat} frustumCulled={false} renderOrder={-2}>
-      <sphereGeometry args={[1, 20, 14]} />
-    </instancedMesh>
-  )
-}
+  }, [timeU, focusDistU])
 
-const GLOW_FRAG = /* glsl */ `
-  uniform vec3 uColor;
-  uniform float uOpacity;
-  varying vec2 vUv;
-  void main() {
-    vec2 c = vUv - 0.5;
-    float d = length(c);
-    float a = smoothstep(0.5, 0.0, d);
-    a = a * a * uOpacity;
-    gl_FragColor = vec4(uColor, a);
-  }
-`
-const GLOW_VERT = /* glsl */ `
-  varying vec2 vUv;
-  void main() {
-    vUv = uv;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`
+  const backdropMat = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: timeU,
+        uCausticTex: { value: getKitchenTextures().caustic },
+      },
+      vertexShader: BACKDROP_VERT,
+      fragmentShader: BACKDROP_FRAG,
+      side: THREE.BackSide,
+      depthWrite: false,
+      depthTest: false,
+      transparent: false,
+      toneMapped: true,
+    })
+  }, [timeU])
 
-function GlowSheet({ position, scale, color, opacity, rotation = [0, 0, 0] }) {
-  const mat = useMemo(
-    () =>
-      new THREE.ShaderMaterial({
-        uniforms: { uColor: { value: new THREE.Color(color) }, uOpacity: { value: opacity } },
-        vertexShader: GLOW_VERT,
-        fragmentShader: GLOW_FRAG,
+  const particles = useMemo(() => {
+    const make = (count, seedBase, bokeh) => {
+      const pos = new Float32Array(count * 3)
+      const aSize = new Float32Array(count)
+      const aAlpha = new Float32Array(count)
+      const aSeed = new Float32Array(count)
+      let s = seedBase >>> 0
+      const rnd = () => {
+        s = (s * 1664525 + 1013904223) >>> 0
+        return s / 4294967296
+      }
+      for (let i = 0; i < count; i++) {
+        pos[i * 3] = -4.5 + rnd() * 11.5
+        pos[i * 3 + 1] = -4.2 + rnd() * 8.4
+        pos[i * 3 + 2] = -13 + rnd() * 15.5
+        aSize[i] = bokeh ? 0.035 + rnd() * 0.075 : 0.012 + rnd() * 0.016
+        aAlpha[i] = bokeh ? 0.035 + rnd() * 0.06 : 0.08 + rnd() * 0.16
+        aSeed[i] = rnd()
+      }
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+      geo.setAttribute('aSize', new THREE.BufferAttribute(aSize, 1))
+      geo.setAttribute('aAlpha', new THREE.BufferAttribute(aAlpha, 1))
+      geo.setAttribute('aSeed', new THREE.BufferAttribute(aSeed, 1))
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: timeU,
+          uPixelH: { value: 900 },
+          uFocusZ: focusZU,
+          uColor: { value: new THREE.Color(0.68, 0.95, 1.0) },
+          uBokeh: { value: bokeh ? 1 : 0 },
+          uVis: visU,
+        },
+        vertexShader: BOKEH_VERT,
+        fragmentShader: BOKEH_FRAG,
         transparent: true,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
-      }),
-    [color, opacity]
-  )
-  return (
-    <mesh position={position} scale={scale} rotation={rotation} material={mat} renderOrder={-4}>
-      <planeGeometry args={[1, 1]} />
-    </mesh>
-  )
-}
+        toneMapped: true,
+      })
+      return { geo, mat }
+    }
+    return [make(240, 771, true), make(620, 991, false)]
+  }, [timeU, focusZU, visU])
 
-const BACKDROP_VERT = /* glsl */ `
-  varying vec3 vDir;
-  void main() {
-    vDir = normalize(position);
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`
-const BACKDROP_FRAG = /* glsl */ `
-  varying vec3 vDir;
-  void main() {
-    float up = clamp(vDir.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 deep = vec3(0.006, 0.045, 0.065);
-    vec3 mid = vec3(0.018, 0.115, 0.155);
-    vec3 top = vec3(0.035, 0.20, 0.255);
-    vec3 col = mix(deep, mid, smoothstep(0.15, 0.62, up));
-    col = mix(col, top, smoothstep(0.55, 0.95, up));
-    // Soft glow from the upper left, like light entering water.
-    float glow = pow(max(0.0, dot(vDir, normalize(vec3(-0.35, 0.55, -0.75)))), 6.0);
-    col += vec3(0.04, 0.16, 0.19) * glow;
-    // Subtle violet lift low on the right.
-    float vio = pow(max(0.0, dot(vDir, normalize(vec3(0.7, -0.25, -0.6)))), 8.0);
-    col += vec3(0.07, 0.05, 0.15) * vio * 0.6;
-    gl_FragColor = vec4(col, 1.0);
-  }
-`
+  useFrame((state) => {
+    const t = frozenTime != null ? frozenTime : state.clock.elapsedTime
+    const micro = ctl ? THREE.MathUtils.clamp(ctl.micro, 0, 1) : 1
+    const grp = groupRef.current
+    if (grp) grp.visible = micro > 0.004
+    visU.value = micro
+    timeU.value = t
 
-export default function MicroStage({ ctl }) {
-  const groupRef = useRef()
-  const backdrop = useMemo(
-    () =>
-      new THREE.ShaderMaterial({
-        vertexShader: BACKDROP_VERT,
-        fragmentShader: BACKDROP_FRAG,
-        side: THREE.BackSide,
-        depthWrite: false,
-      }),
-    []
-  )
+    const cam = state.camera
+    if (backdropRef.current) {
+      // Sphere centered on camera -> seamless infinite water volume.
+      backdropRef.current.position.set(cam.position.x, cam.position.y - MICRO_Y, cam.position.z)
+    }
 
-  useFrame(() => {
-    // Hide the whole micro world when the camera is not in it: no draw calls, no light cost.
-    if (groupRef.current) groupRef.current.visible = ctl.micro > 0.002
+    // Focal plane tracks mid-field organisms in view space for optical depth-of-field softening.
+    tmpV.set(1.8, MICRO_Y + 0.15, -0.5).applyMatrix4(cam.matrixWorldInverse)
+    focusDistU.value = Math.max(1.0, -tmpV.z)
+    focusZU.value = -0.5
+
+    const dpr = state.gl.getPixelRatio()
+    for (const p of particles) p.mat.uniforms.uPixelH.value = size.height * dpr
+
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      const g = itemRefs.current[i]
+      if (!g) continue
+      const o = it.cfg
+      const s = o.sway || 1
+      g.position.set(
+        o.pos[0] + Math.sin(t * 0.19 * s + o.seed) * 0.16,
+        o.pos[1] + Math.sin(t * 0.24 * s + o.seed * 1.7) * 0.14,
+        o.pos[2] + Math.cos(t * 0.15 * s + o.seed * 2.3) * 0.11
+      )
+      if (o.kind === 'diatom') {
+        g.rotation.set(
+          o.rot[0] + Math.sin(t * 0.18 + o.seed) * 0.09,
+          o.rot[1] + Math.sin(t * 0.13 + o.seed * 1.3) * 0.18,
+          o.rot[2] + Math.cos(t * 0.16 + o.seed) * 0.07
+        )
+      } else {
+        g.rotation.set(
+          o.rot[0] + Math.sin(t * 0.17 + o.seed) * 0.06,
+          o.rot[1] + Math.sin(t * 0.15 + o.seed * 1.3) * 0.24,
+          o.rot[2] + Math.sin(t * 0.21 + o.seed * 3.0) * 0.07
+        )
+      }
+    }
   })
 
   return (
-    <group ref={groupRef}>
-      {/* Deep water colour shell around the microscopic stage */}
-      <mesh position={[0, MICRO_Y, 0]} material={backdrop} renderOrder={-10} frustumCulled={false}>
-        <sphereGeometry args={[27, 32, 24]} />
+    <group ref={groupRef} position={[0, MICRO_Y, 0]} visible={false}>
+      <mesh
+        ref={backdropRef}
+        material={backdropMat}
+        renderOrder={-1000}
+        frustumCulled={false}
+      >
+        <sphereGeometry args={[42, 48, 32]} />
       </mesh>
 
-      {/* Stage lights (short range, so they do not touch the kitchen) */}
-      <pointLight position={[-3.5, MICRO_Y + 3.2, -1.5]} intensity={26} distance={16} decay={2} color="#bff3ff" />
-      <pointLight position={[4.0, MICRO_Y - 1.0, -2.5]} intensity={22} distance={14} decay={2} color="#a794ff" />
-      <pointLight position={[0.5, MICRO_Y + 0.5, 3.0]} intensity={9} distance={9} decay={2} color="#7fe3f2" />
+      {items.map((it, i) => (
+        <group
+          key={i}
+          ref={(el) => {
+            itemRefs.current[i] = el
+          }}
+          position={it.cfg.pos}
+          rotation={it.cfg.rot}
+        >
+          <mesh
+            geometry={it.geo}
+            material={it.mat}
+            renderOrder={it.cfg.pos[2] < -2 ? -5 : 0}
+          />
+          {it.flagMat &&
+            it.flagGeos.map((fg, k) => (
+              <mesh key={k} geometry={fg.geo} material={it.flagMat} position={fg.pos} renderOrder={-1} />
+            ))}
+        </group>
+      ))}
 
-      {/* Soft volumetric glows at different depths */}
-      <group position={[0, MICRO_Y, 0]}>
-        <GlowSheet position={[-3.2, 2.2, -10]} scale={[15, 11, 1]} color="#2fb9cf" opacity={0.2} />
-        <GlowSheet position={[4.2, -1.4, -9]} scale={[11, 8, 1]} color="#7b62e0" opacity={0.12} />
-        <GlowSheet position={[1.0, 0.4, -5.5]} scale={[8, 6, 1]} color="#5fd4e6" opacity={0.1} />
-      </group>
-
-      {/* Organisms, placed at different depths around the camera path */}
-      <group position={[0, MICRO_Y, 0]}>
-        {/* Hero organism: elegant ovoid with two long flagella */}
-        <Organism
-          position={[1.45, 0.35, -1.7]}
-          rotation={[0.15, -0.35, 0.35]}
-          scale={1.18}
-          kind="ovoid"
-          palette={CYAN}
-          wobble={0.03}
-          seed={1.2}
-          tail
-          nucleusColor="#b9a9ff"
-        />
-        {/* Companion ovoid, smaller and further back */}
-        <Organism
-          position={[-2.4, 1.35, -4.4]}
-          rotation={[-0.2, 0.5, -0.5]}
-          scale={0.82}
-          kind="ovoid"
-          palette={ICE}
-          opacity={0.8}
-          wobble={0.028}
-          seed={4.4}
-          drift={0.8}
-          tail
-          nucleusColor="#9edcff"
-        />
-        {/* Diatom-like glass discs */}
-        <Organism
-          position={[3.1, -1.15, -3.6]}
-          rotation={[0.55, 0.2, 0.3]}
-          scale={1.05}
-          kind="lens"
-          palette={VIOLET}
-          opacity={0.85}
-          wobble={0.008}
-          seed={2.6}
-          drift={0.7}
-          nucleusColor="#c7c0ff"
-        />
-        <Organism
-          position={[-1.4, -1.55, -5.6]}
-          rotation={[1.0, -0.4, 0.2]}
-          scale={0.72}
-          kind="lens"
-          palette={CYAN}
-          opacity={0.6}
-          wobble={0.008}
-          seed={6.1}
-          drift={0.6}
-          nucleus={false}
-        />
-        {/* Elongated rods, floating in the middle distance */}
-        <Organism
-          position={[-1.9, -0.55, -2.9]}
-          rotation={[0.2, 0.35, 0.75]}
-          scale={0.92}
-          kind="rod"
-          palette={ICE}
-          opacity={0.82}
-          wobble={0.026}
-          seed={3.3}
-          drift={0.9}
-          nucleusColor="#a9e6ff"
-        />
-        <Organism
-          position={[0.4, 1.65, -4.2]}
-          rotation={[0.1, -0.3, -0.55]}
-          scale={0.7}
-          kind="rod"
-          palette={CYAN}
-          opacity={0.65}
-          wobble={0.026}
-          seed={5.5}
-          drift={1.1}
-          nucleus={false}
-        />
-        {/* Very long, faint needle far away */}
-        <Organism
-          position={[-0.3, 0.7, -7.5]}
-          rotation={[0.3, 0.6, 0.35]}
-          scale={1.35}
-          kind="needle"
-          palette={VIOLET}
-          opacity={0.5}
-          wobble={0.03}
-          seed={7.7}
-          drift={0.5}
-          nucleus={false}
-        />
-        {/* Soft foreground form for depth (small, low opacity) */}
-        <Organism
-          position={[1.95, -1.55, 0.9]}
-          rotation={[0.3, -0.6, 0.9]}
-          scale={0.62}
-          kind="ovoid"
-          palette={ICE}
-          opacity={0.42}
-          wobble={0.03}
-          seed={8.8}
-          drift={1.2}
-          nucleus={false}
-        />
-        <Organism
-          position={[-2.9, 0.5, 0.2]}
-          rotation={[0.4, 0.8, -0.2]}
-          scale={0.45}
-          kind="rod"
-          palette={CYAN}
-          opacity={0.4}
-          wobble={0.03}
-          seed={9.9}
-          drift={1.15}
-          nucleus={false}
-        />
-      </group>
-
-      <Bokeh ctl={ctl} />
-      <Particles ctl={ctl} />
+      {particles.map((p, i) => (
+        <points key={`p${i}`} geometry={p.geo} material={p.mat} renderOrder={20 + i} frustumCulled={false} />
+      ))}
     </group>
   )
 }

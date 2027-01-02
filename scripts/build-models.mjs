@@ -1,4 +1,4 @@
-// Builds the real 3D product models (GLB) used by the CRYSTAL hero.
+﻿// Builds the canonical 3D product models (GLB) used by the CRYSTAL experience.
 // Run with: node scripts/build-models.mjs
 // Units: 1 unit = glass height (1.0). Y is up. Origin = base centre on the counter.
 import fs from 'node:fs/promises'
@@ -7,7 +7,6 @@ import * as THREE from 'three'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 
-// GLTFExporter needs FileReader in Node.
 if (typeof globalThis.FileReader === 'undefined') {
   globalThis.FileReader = class {
     readAsArrayBuffer(blob) {
@@ -27,6 +26,12 @@ if (typeof globalThis.FileReader === 'undefined') {
 
 const OUT = path.resolve('public/models')
 await fs.mkdir(OUT, { recursive: true })
+
+// Shared inner-wall radius of the tumbler. waterMath.js uses the exact same function.
+export const GLASS_R = (y) => {
+  const t = Math.min(1, Math.max(0, (y - 0.114) / 0.871))
+  return 0.282 + 0.051 * Math.pow(t, 0.95)
+}
 
 function cubic(p0, c1, c2, p3, n = 14) {
   const pts = []
@@ -51,44 +56,81 @@ function chain(start, segments) {
 }
 
 /* ------------------------------------------------------------------ */
-/* GLASS: closed double-walled tumbler (real wall thickness)           */
+/* GLASS: closed double-walled crystal tumbler with real wall thickness */
+/* Profile winds clockwise in (r, y) so LatheGeometry normals face out */
+/* of the glass solid: inner wall -> cavity, outer wall -> room.        */
 /* ------------------------------------------------------------------ */
 function buildGlass() {
-  const profile = chain([0.0, 0.068], [
-    // outer underside, from centre punt to the base edge
-    [[0.0, 0.068], [0.07, 0.068], [0.16, 0.058], [0.236, 0.046], 10],
-    [[0.236, 0.046], [0.262, 0.043], [0.276, 0.03], [0.279, 0.006], 10],
-    // base fillet
-    [[0.279, 0.006], [0.28, 0.0], [0.283, 0.0], [0.286, 0.004], 6],
-    // outer wall, gentle taper with very slight belly
-    [[0.286, 0.004], [0.287, 0.03], [0.288, 0.08], [0.292, 0.16], 6],
-    [[0.292, 0.16], [0.298, 0.42], [0.306, 0.72], [0.318, 0.95], 16],
-    [[0.318, 0.95], [0.320, 0.975], [0.326, 0.992], [0.334, 1.0], 8],
-    // rounded rim top
-    [[0.334, 1.0], [0.340, 1.006], [0.348, 0.999], [0.349, 0.988], 8],
-    // inner rim and inner wall going down
-    [[0.349, 0.988], [0.345, 0.95], [0.335, 0.72], [0.322, 0.42], 16],
-    [[0.322, 0.42], [0.314, 0.24], [0.309, 0.15], [0.298, 0.125], 10],
-    // inner bottom fillet and floor
-    [[0.298, 0.125], [0.292, 0.108], [0.276, 0.102], [0.252, 0.102], 8],
-    [[0.252, 0.102], [0.17, 0.101], [0.07, 0.1], [0.0, 0.1], 8],
+  // LatheGeometry uses normal = (dy, -dx) in (r, y):
+  //   underside r: 0 -> out (normal -Y), outer wall y: up (normal +r),
+  //   rim r: out -> in (normal +Y), inner wall y: down (normal -r), inner floor r: in -> 0 (normal +Y).
+  const pts = chain([0.0, 0.012], [
+    [[0.0, 0.012], [0.12, 0.007], [0.22, 0.0], [0.288, 0.0], 12],
+    [[0.288, 0.0], [0.296, 0.0015], [0.3, 0.009], [GLASS_R(0.024) + 0.0185, 0.024], 10],
   ])
+  const v2 = (r, y) => pts.push(new THREE.Vector2(r, y))
+  for (let i = 1; i <= 48; i++) {
+    const y = 0.024 + (i / 48) * (0.982 - 0.024)
+    v2(GLASS_R(y) + 0.0185, y)
+  }
+  v2(0.352, 0.984)
+  v2(0.3515, 0.993)
+  v2(0.348, 0.9985)
+  v2(0.342, 1.0)
+  v2(0.336, 0.997)
+  v2(0.3332, 0.991)
+  for (let i = 0; i <= 64; i++) {
+    const y = 0.984 - (i / 64) * (0.984 - 0.12)
+    v2(GLASS_R(y), y)
+  }
+  v2(0.282, 0.119)
+  v2(0.2805, 0.116)
+  v2(0.277, 0.1145)
+  v2(0.255, 0.114)
+  v2(0.14, 0.114)
+  v2(0.0, 0.114)
 
-  const geo = new THREE.LatheGeometry(profile, 160)
+  const geo = new THREE.LatheGeometry(pts, 128)
   geo.computeVertexNormals()
+
+  // Verify winding numerically before export.
+  const pos = geo.attributes.position
+  const nor = geo.attributes.normal
+  let innerDot = 0
+  let outerDot = 0
+  let floorDot = 0
+  let underDot = 0
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i)
+    const y = pos.getY(i)
+    const z = pos.getZ(i)
+    const r = Math.hypot(x, z)
+    const ny = nor.getY(i)
+    const radialN = r > 1e-4 ? (nor.getX(i) * x + nor.getZ(i) * z) / r : 0
+    if (y > 0.3 && y < 0.8) {
+      if (r < GLASS_R(y) + 0.008) innerDot += radialN // expect negative (toward axis)
+      else if (r > GLASS_R(y) + 0.01) outerDot += radialN // expect positive (away from axis)
+    }
+    if (Math.abs(y - 0.114) < 0.0005 && r < 0.2) floorDot += ny
+    if (y < 0.013 && r < 0.1) underDot += ny
+  }
+  console.log('Glass normal check (inner<0, outer>0, floor>0, under<0):', {
+    innerDot: innerDot.toFixed(1),
+    outerDot: outerDot.toFixed(1),
+    floorDot: floorDot.toFixed(1),
+    underDot: underDot.toFixed(1),
+  })
+  if (!(innerDot < 0 && outerDot > 0 && floorDot > 0 && underDot < 0)) {
+    throw new Error('Glass LatheGeometry winding is inverted!')
+  }
 
   const mat = new THREE.MeshPhysicalMaterial({
     name: 'GlassClear',
     color: 0xffffff,
-    roughness: 0.02,
+    roughness: 0.03,
     metalness: 0,
-    transmission: 1,
-    thickness: 0.32,
-    ior: 1.5,
-    side: THREE.DoubleSide,
+    ior: 1.52,
     transparent: true,
-    attenuationColor: new THREE.Color(0xc7f1f7),
-    attenuationDistance: 2.4,
   })
 
   const mesh = new THREE.Mesh(geo, mat)
@@ -97,106 +139,87 @@ function buildGlass() {
 }
 
 /* ------------------------------------------------------------------ */
-/* WATER BODY: fits the inner cavity, scaled in Y by fill level        */
-/* ------------------------------------------------------------------ */
-function buildWaterBody() {
-  // Inset by ~0.006 from the inner wall so it never z-fights with the glass.
-  const inner = chain([0.0, 0.108], [
-    [[0.0, 0.108], [0.08, 0.108], [0.17, 0.109], [0.245, 0.109], 8],
-    [[0.245, 0.109], [0.262, 0.11], [0.272, 0.117], [0.279, 0.132], 8],
-    [[0.279, 0.132], [0.298, 0.24], [0.311, 0.5], [0.323, 0.985], 20],
-  ])
-  const geo = new THREE.LatheGeometry(inner, 96)
-  geo.computeVertexNormals()
-  // Geometry spans y = 0.108 .. 0.985. Move origin to its bottom so Y scale = fill.
-  geo.translate(0, -0.108, 0)
-  const mat = new THREE.MeshPhysicalMaterial({
-    name: 'WaterBody',
-    color: 0xbfeef4,
-    roughness: 0.02,
-    metalness: 0,
-    transmission: 0.96,
-    thickness: 0.5,
-    ior: 1.333,
-    transparent: true,
-    attenuationColor: new THREE.Color(0x63d3e2),
-    attenuationDistance: 1.4,
-  })
-  const mesh = new THREE.Mesh(geo, mat)
-  mesh.name = 'WaterBody'
-  mesh.userData.baseY = 0.108
-  mesh.userData.height = 0.877
-  return mesh
-}
-
-/* ------------------------------------------------------------------ */
-/* FAUCET: chrome gooseneck with lever handle                          */
+/* FAUCET: refined chrome architectural gooseneck with side lever      */
+/* Outlet: (0.02, 1.373, 0.16)                                         */
 /* ------------------------------------------------------------------ */
 function buildFaucet() {
   const group = new THREE.Group()
   group.name = 'Faucet'
-  const chrome = new THREE.MeshPhysicalMaterial({ name: 'Chrome', color: 0xe8edf0, metalness: 1, roughness: 0.07, clearcoat: 0.4, clearcoatRoughness: 0.05 })
-  const chromeSoft = new THREE.MeshPhysicalMaterial({ name: 'ChromeSatin', color: 0xdfe6ea, metalness: 1, roughness: 0.2 })
+  const chrome = new THREE.MeshPhysicalMaterial({ name: 'Chrome', color: 0xeceff1, metalness: 1, roughness: 0.085, clearcoat: 0.25, clearcoatRoughness: 0.08 })
+  const chromeSoft = new THREE.MeshPhysicalMaterial({ name: 'ChromeSatin', color: 0xd6dde1, metalness: 1, roughness: 0.22 })
+  const dark = new THREE.MeshStandardMaterial({ name: 'NozzleDark', color: 0x1a2226, roughness: 0.45, metalness: 0.6 })
 
   const path = new THREE.CatmullRomCurve3(
     [
       new THREE.Vector3(0.52, 0.03, 0.06),
-      new THREE.Vector3(0.52, 0.4, 0.06),
-      new THREE.Vector3(0.52, 0.9, 0.06),
-      new THREE.Vector3(0.52, 1.26, 0.06),
-      new THREE.Vector3(0.495, 1.43, 0.065),
-      new THREE.Vector3(0.40, 1.535, 0.08),
-      new THREE.Vector3(0.25, 1.55, 0.105),
-      new THREE.Vector3(0.10, 1.505, 0.14),
-      new THREE.Vector3(0.02, 1.45, 0.16),
+      new THREE.Vector3(0.52, 0.45, 0.06),
+      new THREE.Vector3(0.52, 0.95, 0.06),
+      new THREE.Vector3(0.515, 1.27, 0.062),
+      new THREE.Vector3(0.485, 1.455, 0.075),
+      new THREE.Vector3(0.39, 1.565, 0.1),
+      new THREE.Vector3(0.24, 1.578, 0.128),
+      new THREE.Vector3(0.095, 1.52, 0.15),
+      new THREE.Vector3(0.02, 1.455, 0.16),
     ],
     false,
     'catmullrom',
     0.5
   )
-  const neck = new THREE.Mesh(new THREE.TubeGeometry(path, 120, 0.046, 28, false), chrome)
+  const neck = new THREE.Mesh(new THREE.TubeGeometry(path, 140, 0.039, 32, false), chrome)
   neck.name = 'FaucetNeck'
   group.add(neck)
 
   const parts = [
-    ['Base', new THREE.CylinderGeometry(0.115, 0.125, 0.045, 48), chrome, [0.52, 0.0225, 0.06]],
-    ['BaseRing', new THREE.CylinderGeometry(0.092, 0.105, 0.06, 48), chrome, [0.52, 0.075, 0.06]],
-    ['RiserSleeve', new THREE.CylinderGeometry(0.058, 0.052, 0.16, 40), chrome, [0.52, 0.18, 0.06]],
-    ['Aerator', new THREE.CylinderGeometry(0.05, 0.053, 0.075, 40), chrome, [0.02, 1.425, 0.16]],
-    ['AeratorTip', new THREE.CylinderGeometry(0.038, 0.04, 0.02, 32), chromeSoft, [0.02, 1.383, 0.16]],
-    ['LeverPin', new THREE.CylinderGeometry(0.036, 0.036, 0.12, 24), chrome, [0.52, 0.16, 0.185]],
+    ['BaseEscutcheon', new THREE.CylinderGeometry(0.108, 0.118, 0.026, 64), chrome, [0.52, 0.013, 0.06]],
+    ['BaseCollar', new THREE.CylinderGeometry(0.056, 0.076, 0.08, 48), chrome, [0.52, 0.065, 0.06]],
+    ['BaseRing', new THREE.TorusGeometry(0.055, 0.004, 12, 64), chromeSoft, [0.52, 0.108, 0.06], [Math.PI / 2, 0, 0]],
+    ['SpoutSleeve', new THREE.CylinderGeometry(0.043, 0.042, 0.06, 40), chromeSoft, [0.02, 1.43, 0.16]],
+    ['Aerator', new THREE.CylinderGeometry(0.042, 0.045, 0.052, 48), chrome, [0.02, 1.401, 0.16]],
+    ['AeratorTip', new THREE.CylinderGeometry(0.043, 0.044, 0.014, 48), chromeSoft, [0.02, 1.38, 0.16]],
+    ['AeratorMesh', new THREE.CircleGeometry(0.033, 32), dark, [0.02, 1.3728, 0.16], [Math.PI / 2, 0, 0]],
+    ['LeverBoss', new THREE.CylinderGeometry(0.036, 0.038, 0.075, 32), chrome, [0.52, 0.32, 0.125], [Math.PI / 2, 0, 0]],
   ]
-  for (const [name, geo, mat, pos] of parts) {
+  for (const [name, geo, mat, pos, rot = [0, 0, 0]] of parts) {
     const m = new THREE.Mesh(geo, mat)
     m.name = name
     m.position.set(...pos)
-    if (name === 'LeverPin') m.rotation.x = Math.PI / 2
+    m.rotation.set(...rot)
     group.add(m)
   }
-  const lever = new THREE.Mesh(new RoundedBoxGeometry(0.035, 0.03, 0.24, 4, 0.012), chrome)
+
+  const leverCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.52, 0.32, 0.16),
+    new THREE.Vector3(0.52, 0.325, 0.27),
+    new THREE.Vector3(0.52, 0.345, 0.37),
+    new THREE.Vector3(0.52, 0.375, 0.43),
+  ])
+  const lever = new THREE.Mesh(new THREE.TubeGeometry(leverCurve, 32, 0.016, 20, false), chrome)
   lever.name = 'Lever'
-  lever.position.set(0.52, 0.175, 0.26)
   group.add(lever)
   return group
 }
 
 /* ------------------------------------------------------------------ */
-/* PURIFIER: glossy black countertop tower with display and bay        */
-/* Shape follows the reference: tall glossy black shell, dark glass    */
-/* display up top, brand band, recessed smoky-grey dispensing bay and  */
-/* a chrome dispensing head that reaches over the glass.               */
+/* PURIFIER: canonical pearl-satin ceramic squircle monolith           */
+/* - smoked ocean-glass recessed dispensing bay                        */
+/* - machined chrome spout + slotted chrome drip grille                */
+/* - one thin aqua seam + clean OLED arc-gauge display                 */
+/* - pearl top collar (reservoir glass/rim/water added in 3D scene)    */
 /* ------------------------------------------------------------------ */
 function buildPurifier() {
   const group = new THREE.Group()
   group.name = 'Purifier'
 
-  const gloss = new THREE.MeshPhysicalMaterial({ name: 'GlossBlack', color: 0x0b0c0d, roughness: 0.2, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.08 })
-  const satin = new THREE.MeshPhysicalMaterial({ name: 'SatinBlack', color: 0x111315, roughness: 0.55, metalness: 0.15 })
-  const chrome = new THREE.MeshPhysicalMaterial({ name: 'Chrome', color: 0xe9eef1, metalness: 1, roughness: 0.1 })
-  const smoke = new THREE.MeshPhysicalMaterial({ name: 'SmokePanel', color: 0x6c7376, roughness: 0.22, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.12 })
-  const panel = new THREE.MeshPhysicalMaterial({ name: 'PanelGlass', color: 0x05080a, roughness: 0.06, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.03 })
-  const brand = new THREE.MeshBasicMaterial({ name: 'BrandPlate', color: 0xffffff })
-  const red = new THREE.MeshStandardMaterial({ name: 'RedLED', color: 0xff3b30, emissive: 0xff2a1f, emissiveIntensity: 2.4 })
+  const pearl = new THREE.MeshPhysicalMaterial({ name: 'PearlSatin', color: 0xf3f0ea, roughness: 0.27, metalness: 0, clearcoat: 0.35, clearcoatRoughness: 0.22 })
+  const ocean = new THREE.MeshPhysicalMaterial({ name: 'OceanGlass', color: 0x16424f, roughness: 0.14, metalness: 0.05, clearcoat: 1, clearcoatRoughness: 0.07 })
+  const oceanSatin = new THREE.MeshStandardMaterial({ name: 'OceanSatin', color: 0x173540, roughness: 0.42, metalness: 0.15 })
+  const chrome = new THREE.MeshPhysicalMaterial({ name: 'Chrome', color: 0xeceff2, metalness: 1, roughness: 0.11 })
+  const chromeSatin = new THREE.MeshPhysicalMaterial({ name: 'ChromeSatin', color: 0xd7dfe3, metalness: 1, roughness: 0.24 })
+  const dark = new THREE.MeshStandardMaterial({ name: 'SatinDark', color: 0x16242b, roughness: 0.38, metalness: 0.4 })
+  const panel = new THREE.MeshPhysicalMaterial({ name: 'PanelGlass', color: 0x08151b, roughness: 0.08, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.05 })
+  const seam = new THREE.MeshStandardMaterial({ name: 'AquaSeam', color: 0x1b5c68, emissive: 0x63e9f6, emissiveIntensity: 1.8, roughness: 0.3 })
+  const displayUI = new THREE.MeshBasicMaterial({ name: 'DisplayUI', color: 0xffffff, transparent: true })
+  const wordmark = new THREE.MeshBasicMaterial({ name: 'Wordmark', color: 0xffffff, transparent: true })
 
   const add = (name, geo, mat, pos = [0, 0, 0], rot = [0, 0, 0]) => {
     const m = new THREE.Mesh(geo, mat)
@@ -208,51 +231,80 @@ function buildPurifier() {
   }
   const RB = (w, h, d, s, r) => new RoundedBoxGeometry(w, h, d, s, r)
 
-  // Base plinth with thin chrome trim
-  add('Plinth', RB(1.0, 0.1, 0.76, 4, 0.04), gloss, [0, 0.05, 0])
-  add('PlinthTrim', RB(1.01, 0.012, 0.77, 2, 0.005), chrome, [0, 0.088, 0])
+  // Base plinth and bay pillars: outer width 1.30 (x in [-0.65, 0.65]), bay clear width 0.84.
+  add('Plinth', RB(1.28, 0.12, 1.08, 4, 0.05), pearl, [0, 0.06, -0.01])
+  add('LeftPillar', RB(0.23, 1.56, 1.08, 4, 0.042), pearl, [-0.535, 0.9, -0.01])
+  add('RightPillar', RB(0.23, 1.56, 1.08, 4, 0.042), pearl, [0.535, 0.9, -0.01])
 
-  // Lower shell: thick left column, slim right column, rear spine
-  add('LeftColumn', RB(0.3, 1.68, 0.72, 5, 0.075), gloss, [-0.35, 0.94, -0.02])
-  add('RightColumn', RB(0.11, 1.68, 0.72, 5, 0.05), gloss, [0.445, 0.94, -0.02])
-  add('RearBody', RB(0.62, 1.68, 0.3, 4, 0.06), gloss, [0.09, 0.94, -0.21])
+  // Upper brow block: y 1.68..2.18, front at z = +0.57.
+  add('Brow', RB(1.3, 0.5, 1.12, 5, 0.055), pearl, [0, 1.93, 0.01])
+  // Rear body behind bay.
+  add('RearSpine', RB(1.26, 1.58, 0.34, 5, 0.04), pearl, [0, 0.9, -0.39])
 
-  // Recessed dispensing bay (smoky grey acrylic interior)
-  add('BayBack', RB(0.6, 1.05, 0.04, 4, 0.02), smoke, [0.09, 0.66, -0.05])
-  add('BayLeft', RB(0.03, 1.05, 0.38, 3, 0.012), smoke, [-0.2, 0.66, 0.15])
-  add('BayRight', RB(0.03, 1.05, 0.38, 3, 0.012), smoke, [0.38, 0.66, 0.15])
-  add('BayFloor', RB(0.61, 0.06, 0.42, 3, 0.02), smoke, [0.09, 0.15, 0.14])
-  add('DripTray', RB(0.56, 0.022, 0.3, 3, 0.009), satin, [0.09, 0.19, 0.2])
+  // Smoked ocean-glass bay interior: BayBack front at z = -0.225.
+  add('BayBack', RB(0.86, 1.56, 0.17, 4, 0.02), ocean, [0, 0.9, -0.31])
+  add('BayLinerL', new THREE.BoxGeometry(0.012, 1.5, 0.76), ocean, [-0.418, 0.9, 0.15])
+  add('BayLinerR', new THREE.BoxGeometry(0.012, 1.5, 0.76), ocean, [0.418, 0.9, 0.15])
+  add('BayCeiling', new THREE.BoxGeometry(0.85, 0.012, 0.76), ocean, [0, 1.674, 0.15])
 
-  // Upper glossy band, display housing and overhanging top cap
-  add('MidBand', RB(0.995, 0.2, 0.76, 5, 0.06), gloss, [0, 1.27, 0])
-  add('UpperBody', RB(0.995, 0.66, 0.76, 6, 0.1), gloss, [0, 1.7, 0])
-  add('TopCap', RB(1.01, 0.09, 0.78, 4, 0.035), gloss, [0, 2.075, -0.005])
-  add('TopTrim', RB(1.0, 0.012, 0.765, 2, 0.005), chrome, [0, 2.032, 0])
+  // Drip tray: dark basin with slotted chrome grille whose top is exactly y = 0.15.
+  add('TrayBasin', RB(0.86, 0.024, 0.79, 3, 0.01), oceanSatin, [0, 0.126, 0.15])
+  add('TrayFrameF', new THREE.BoxGeometry(0.84, 0.012, 0.026), chrome, [0, 0.144, 0.528])
+  add('TrayFrameB', new THREE.BoxGeometry(0.84, 0.012, 0.026), chrome, [0, 0.144, -0.228])
+  add('TrayFrameL', new THREE.BoxGeometry(0.026, 0.012, 0.78), chrome, [-0.407, 0.144, 0.15])
+  add('TrayFrameR', new THREE.BoxGeometry(0.026, 0.012, 0.78), chrome, [0.407, 0.144, 0.15])
+  for (let i = 0; i < 13; i++) {
+    const x = -0.354 + i * 0.059
+    add(`GrilleSlat${i}`, new THREE.BoxGeometry(0.032, 0.012, 0.728), chrome, [x, 0.144, 0.15])
+  }
 
-  // Top intake basin on the cap: dark well with a thin chrome ring; the glass pours in here.
-  add('IntakeWell', new THREE.CylinderGeometry(0.17, 0.17, 0.012, 48), satin, [-0.08, 2.118, 0.26])
-  add('IntakeRing', new THREE.TorusGeometry(0.185, 0.011, 12, 48), chrome, [-0.08, 2.123, 0.26], [Math.PI / 2, 0, 0])
+  // Machined chrome dispensing spout under the brow at local z = 0.16, outlet y = 1.338.
+  add('SpoutEscutcheon', new THREE.CylinderGeometry(0.094, 0.094, 0.016, 64), chrome, [0, 1.668, 0.16])
+  add('SpoutBody', new THREE.CylinderGeometry(0.07, 0.056, 0.29, 64), chrome, [0, 1.518, 0.16])
+  add('SpoutCollar', new THREE.TorusGeometry(0.062, 0.0035, 12, 64), chromeSatin, [0, 1.44, 0.16], [Math.PI / 2, 0, 0])
+  add('SpoutAccent', new THREE.TorusGeometry(0.0605, 0.0022, 8, 64), seam, [0, 1.405, 0.16], [Math.PI / 2, 0, 0])
+  add('SpoutNozzle', new THREE.CylinderGeometry(0.056, 0.05, 0.032, 64), chromeSatin, [0, 1.354, 0.16])
+  add('SpoutAperture', new THREE.CircleGeometry(0.033, 32), dark, [0, 1.3378, 0.16], [Math.PI / 2, 0, 0])
 
-  // Dark glass display panel; the runtime texture adds ticks, splash and wordmark
-  add('Display', RB(0.86, 0.56, 0.05, 5, 0.045), panel, [0.005, 1.7, 0.365])
-  add('DisplayTrim', RB(0.88, 0.008, 0.02, 2, 0.004), chrome, [0.005, 1.405, 0.38])
+  // Thin aqua seam recessed flush on the brow front (no floating geometry).
+  add('AquaSeam', new THREE.BoxGeometry(0.8, 0.008, 0.006), seam, [0, 1.692, 0.57])
 
-  // Brand plate and red status LED on the mid band
-  add('BrandPlate', new THREE.PlaneGeometry(0.5, 0.085), brand, [-0.03, 1.275, 0.3825])
-  add('RedLED', new THREE.CircleGeometry(0.011, 20), red, [0.42, 1.278, 0.382])
+  // Clean OLED display (bezel + emissive graphics plane, no splash art).
+  add('Display', RB(0.58, 0.24, 0.014, 4, 0.028), panel, [0, 1.98, 0.571])
+  add('DisplayUI', new THREE.PlaneGeometry(0.54, 0.21), displayUI, [0, 1.98, 0.5785])
 
-  // Dispensing head: short bracket from the band, chrome shroud, black nozzle.
-  // Nozzle outlet sits at y = 1.178 so the water jet starts inside it.
-  add('HeadArm', RB(0.18, 0.12, 0.42, 4, 0.04), chrome, [0, 1.3, 0.56])
-  add('HeadShroud', RB(0.15, 0.14, 0.16, 4, 0.045), chrome, [0, 1.245, 0.7])
-  add('Nozzle', new THREE.CylinderGeometry(0.058, 0.062, 0.06, 40), satin, [0, 1.2, 0.7])
-  add('NozzleRing', new THREE.CylinderGeometry(0.066, 0.068, 0.012, 40), chrome, [0, 1.181, 0.7])
+  // Quiet wordmark below the display on the pearl brow.
+  add('Wordmark', new THREE.PlaneGeometry(0.28, 0.046), wordmark, [0, 1.775, 0.5705])
+
+  // Pearl top collar with circular cut-out (r = 0.425) for the glass reservoir.
+  const w = 1.24
+  const d = 1.06
+  const r = 0.09
+  const s = new THREE.Shape()
+  s.moveTo(-w / 2 + r, -d / 2)
+  s.lineTo(w / 2 - r, -d / 2)
+  s.quadraticCurveTo(w / 2, -d / 2, w / 2, -d / 2 + r)
+  s.lineTo(w / 2, d / 2 - r)
+  s.quadraticCurveTo(w / 2, d / 2, w / 2 - r, d / 2)
+  s.lineTo(-w / 2 + r, d / 2)
+  s.quadraticCurveTo(-w / 2, d / 2, -w / 2, d / 2 - r)
+  s.lineTo(-w / 2, -d / 2 + r)
+  s.quadraticCurveTo(-w / 2, -d / 2, -w / 2 + r, -d / 2)
+  const hole = new THREE.Path()
+  hole.absarc(0, 0, 0.425, 0, Math.PI * 2, true)
+  s.holes.push(hole)
+  const collarGeo = new THREE.ExtrudeGeometry(s, { depth: 0.07, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 3, curveSegments: 64 })
+  collarGeo.rotateX(-Math.PI / 2)
+  collarGeo.translate(0, 2.182, 0)
+  add('PearlCollar', collarGeo, pearl)
+  // Dark inner throat inside the collar hole so the reservoir opening reads deep.
+  const throatGeo = new THREE.CylinderGeometry(0.424, 0.424, 0.08, 64, 1, true)
+  const throat = add('CollarThroat', throatGeo, dark, [0, 2.21, 0])
+  throat.material.side = THREE.DoubleSide
 
   return group
 }
 
-/* ------------------------------------------------------------------ */
 async function exportGlb(object, file) {
   const exporter = new GLTFExporter()
   const scene = new THREE.Scene()
@@ -274,6 +326,6 @@ async function exportGlb(object, file) {
 }
 
 await exportGlb(buildGlass(), 'glass.glb')
-await exportGlb(buildWaterBody(), 'water.glb')
 await exportGlb(buildFaucet(), 'faucet.glb')
 await exportGlb(buildPurifier(), 'purifier.glb')
+

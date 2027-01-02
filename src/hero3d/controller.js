@@ -1,23 +1,22 @@
 // Plain state object animated by GSAP ScrollTrigger and read every frame by the 3D scene.
 // Keeping it free of three.js lets the page shell load before the 3D bundle.
-export function createController() {
-  return {
-    // One camera for the whole film: kitchen -> water -> micro -> kitchen -> studio.
-    cam: { x: -0.9, y: 1.42, z: 4.95, tx: 0.36, ty: 0.98, tz: 0.0, fov: 33 },
-    // Kitchen glass (position of its base on the counter, tilt in radians around its centre).
-    kGlass: { x: 0, y: 0, z: 0.1, tilt: 0 },
-    kFill: 0,
-    tap: 0,
-    pour: 0,
-    // Studio glass (world coordinates on the studio stage at x = 40).
-    sGlass: { x: 40.0, y: 0, z: 0.88, scale: 1, tilt: 0 },
-    sFill: 0,
-    disp: 0,
-    // Scene helpers.
-    micro: 0,
-    fog: 0,
-  }
-}
+import { TAP_GLASS_POS, CAM_SPECS } from './constants.js'
 
-export const STAGE_X = 40
-export const MICRO_Y = -40
+export { MICRO_Y } from './constants.js'
+
+export function createController(overrides = {}) {
+  const ctl = {
+    // One continuous camera in one kitchen (plus the micro world at y = MICRO_Y).
+    cam: { ...CAM_SPECS.act1 },
+    // Glass base origin (world) and negative-Z tilt (right side tips down).
+    kGlass: { x: TAP_GLASS_POS[0], y: TAP_GLASS_POS[1], z: TAP_GLASS_POS[2], tilt: 0 },
+    kFill: 0.08, // initial glass water fill (0..1 of usable cavity)
+    tap: 0, // faucet jet strength 0..1
+    pour: 0, // glass -> reservoir ballistic stream strength 0..1
+    disp: 0, // purifier spout -> glass jet strength 0..1
+    resFill: 0.35, // top reservoir water level 0..1
+    micro: 0, // microscopic world blend 0..1
+    ...overrides,
+  }
+  return ctl
+}

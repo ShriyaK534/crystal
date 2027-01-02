@@ -174,7 +174,7 @@ function HeroInteractive({ quality, onFail }) {
         scrollTrigger: {
           trigger: heroRef.current,
           start: "top top",
-          end: () => `+=${window.innerHeight * 5.6}`,
+          end: () => `+=${window.innerHeight * 6.2}`,
           pin: pinRef.current,
           scrub: 1,
           anticipatePin: 1,
@@ -238,6 +238,7 @@ function HeroInteractive({ quality, onFail }) {
         .to(ctl.kGlass, { tilt: -1.02, duration: 2.8, ease: "power2.inOut" }, 66.6)
         .to(cam, { x: 0.44, y: 2.04, z: 4.3, tx: 1.2, ty: 1.78, tz: -0.08, fov: 32, duration: 6, ease: "sine.inOut" }, 70.2)
         .to(ctl, { pour: 1, duration: 1.2, ease: "power2.out" }, 69.0)
+        .to(ctl.kGlass, { z: -0.35, duration: 1.0, ease: "power2.out" }, 69.0)
         .to(ctl, { kFill: 0.06, duration: 5.0, ease: "power1.inOut" }, 69.8)
         .to(ctl.kGlass, { tilt: 0, duration: 2.4, ease: "power2.inOut" }, 75.3)
         .to(ctl, { pour: 0, duration: 1.2, ease: "power1.in" }, 74.7)
@@ -307,9 +308,9 @@ function HeroInteractive({ quality, onFail }) {
         <div ref={microCopyRef} className="micro-copy" aria-hidden="true">
           <p ref={microKickerRef} className="micro-kicker">
             <span className="micro-pulse" />
-            WHAT YOUR TAP DOESN&apos;T SHOW YOU
+            02 — BENEATH THE SURFACE
           </p>
-          <h2 ref={microTitleRef} className="micro-title" aria-label="Stop! You're drinking that.">
+          <h2 ref={microTitleRef} className="micro-title" aria-label="Beneath the surface">
             <span className="stop-row" aria-hidden="true">
               {"STOP!".split("").map((c, i) => (
                 <span className="stop-mask" key={i}>
@@ -317,15 +318,10 @@ function HeroInteractive({ quality, onFail }) {
                 </span>
               ))}
             </span>
-            <span className="micro-sub-mask" aria-hidden="true">
-              <span ref={microSubRef} className="micro-sub">
-                YOU&apos;RE DRINKING THAT.
-              </span>
-            </span>
+            <em>world within.</em>
           </h2>
           <p ref={microBodyRef} className="micro-body">
-            Some contaminants are far too small to see. Not every microorganism is harmful — but clear water
-            deserves a closer look.
+            Not every microorganism is harmful — but clear water deserves a closer look.
           </p>
         </div>
 
